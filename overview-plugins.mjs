@@ -16,6 +16,12 @@ function scopeEnd(name, separators) {
         continue;
       }
     }
+    if (depth > 0 && name[index] === '"' && separators.includes("[")) {
+      while (++index < name.length && name[index] !== '"') {
+        if (name[index] === "\\") index++;
+      }
+      continue;
+    }
     if ("([{".includes(name[index])) depth++;
     else if (")]}".includes(name[index])) depth = Math.max(0, depth - 1);
   }
@@ -64,6 +70,16 @@ const config = {
   emptyNote: "No configuration entry changes detected.",
 };
 
+const workflow = {
+  ...config,
+  id: "workflowEntries",
+  label: "Workflow entries",
+  matches: ({ path, grammar }) => grammar === "yaml" && /^\.github\/workflows\/[^/]+$/.test(path),
+  collect: ({ source, grammar, parse }) => parse(source, grammar, (root) =>
+    collectConfigEntries(root, grammar, { namedWorkflowSteps: true }),
+  ),
+};
+
 const markdown = {
   id: "markdownSections",
   label: "Markdown sections",
@@ -81,7 +97,7 @@ const markdown = {
   emptyNote: "No Markdown section changes detected.",
 };
 
-const builtIns = [functions, config, markdown];
+const builtIns = [functions, config, workflow, markdown];
 
 export function createPluginRegistry(plugins) {
   const inDisplayOrder = [...builtIns, ...plugins];

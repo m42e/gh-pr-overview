@@ -222,6 +222,43 @@ server: {port: ${port}}
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/build.yml"`));
 });
 
+test("tracks GitHub Actions steps by unique name and keeps indexes for other steps", async (t) => {
+  const { root, write, commit } = repository(t);
+  const path = ".github/workflows/build.yml";
+  const workflow = (inserted, command) => `jobs:
+  build:
+    steps:
+${inserted}      - name: 'Build [app (debug)'
+        run: echo ${command}
+      - {name: Test, run: 'echo ${command}'}
+      - uses: actions/checkout@v4
+        with: {ref: '${command}'}
+      - {name: Repeat, run: 'echo ${command}'}
+      - {name: Repeat, run: echo unchanged}
+`;
+  write(path, workflow("", "old"));
+  write("build.yml", workflow("", "old"));
+  const base = commit();
+  write(path, workflow("      - name: Prepare\n        run: echo prepare\n", "new"));
+  write("build.yml", workflow("", "new"));
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  const changedWorkflow = files.find(({ after }) => after.path === path);
+  const changes = new Map(changedWorkflow.workflowEntries.map(({ name, kind }) => [name, kind]));
+  assert.equal(changes.get('jobs.build.steps["Prepare"].name'), "Added");
+  assert.equal(changes.get('jobs.build.steps["Build [app (debug)"].run'), "Modified");
+  assert.equal(changes.get('jobs.build.steps["Test"].run'), "Modified");
+  assert.equal(changes.get("jobs.build.steps[3].with.ref"), "Added");
+  assert.equal(changes.get("jobs.build.steps[2].with.ref"), "Removed");
+  assert.equal(changes.get("jobs.build.steps[4].run"), "Modified");
+  assert.ok(![...changes.keys()].some((name) => name.includes('["Repeat"]')));
+  assert.ok(files.find(({ after }) => after.path === "build.yml").configEntries
+    .some(({ name }) => name === "jobs.build.steps[0].run"));
+  assert.match(renderHtmlOverview(files),
+    /class="scope">jobs\.build\.steps&#91;&#34;Build &#91;app \(debug\)&#34;&#93;\.<\/span>run/);
+});
+
 test("orders configuration entries by patch position when entries are deleted and added", async (t) => {
   const { root, write, commit } = repository(t);
   write("workflow.yml", `jobs:

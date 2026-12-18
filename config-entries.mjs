@@ -86,11 +86,25 @@ function tomlDocumentEntries(root) {
 function pathName(path, prefix) {
   return path.reduce((name, part) => {
     if (typeof part === "string" && /^[a-zA-Z_][\w-]*$/.test(part)) return name ? `${name}.${part}` : part;
-    return `${name}[${typeof part === "object" ? part.literal : JSON.stringify(part)}]`;
+    return `${name}[${part.literal ?? JSON.stringify(part.stepName ?? part)}]`;
   }, prefix);
 }
 
-export function collectConfigEntries(root, grammar) {
+function workflowStepPositions(items) {
+  const names = items.map((item) => {
+    const { node } = unwrap(item);
+    const pairs = node?.type === "block_mapping" || node?.type === "flow_mapping" ? children(node) : [];
+    const fields = pairs.filter((pair) => mappingKey(pair.childForFieldName("key"), "yaml") === "name");
+    if (fields.length !== 1) return undefined;
+    const name = mappingKey(fields[0].childForFieldName("value"), "yaml");
+    return typeof name === "string" && name.trim() ? name : undefined;
+  });
+  const counts = new Map();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return names.map((name, index) => name !== undefined && counts.get(name) === 1 ? { stepName: name } : index);
+}
+
+export function collectConfigEntries(root, grammar, { namedWorkflowSteps = false } = {}) {
   const entries = new Map();
   const documents = grammar === "yaml" ? children(root).filter((node) => node.type === "document") : [root];
   for (const [index, document] of documents.entries()) {
@@ -130,8 +144,10 @@ export function collectConfigEntries(root, grammar) {
         }
       } else if (sequence) {
         const items = children(node);
+        const positions = namedWorkflowSteps && path.length === 3 && path[0] === "jobs" && path[2] === "steps"
+          ? workflowStepPositions(items) : null;
         for (let position = items.length - 1; position >= 0; position--) {
-          pending.push({ site: items[position], value: items[position], path: [...path, position] });
+          pending.push({ site: items[position], value: items[position], path: [...path, positions?.[position] ?? position] });
         }
       }
     }

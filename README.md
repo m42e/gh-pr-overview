@@ -39,6 +39,11 @@ grammars, installed locally without a native build or per-PR downloads.
   TOML tables and dotted keys contribute to the path, including arrays of tables
   such as `tool.uv.index[0].url`. Arrays are compared by index; YAML aliases
   are not expanded.
+- **GitHub Actions workflow entries:** YAML files under `.github/workflows/`
+  use a step's unique literal `name` within its job instead of its array index,
+  for example `jobs.build.steps["Build app"].run`. Unnamed steps and steps
+  with duplicate names keep their indexes. Other workflow keys are tracked
+  like regular YAML configuration.
 - **Markdown sections:** `.md` and `.markdown` documents are tracked by
   their `#` and underlined headings. Entries show the outline path, such as
   `Guide › Setup`. Changes before the first heading stay at file level, and
@@ -58,8 +63,8 @@ workflow needs no write permissions or PR comments.
 ## Add a file plugin
 
 [overview-plugins.mjs](./overview-plugins.mjs) registers the built-in function,
-configuration, and Markdown handlers. To try a plugin without changing the
-defaults, create an isolated overview with
+configuration, GitHub Actions workflow, and Markdown handlers. To try a plugin
+without changing the defaults, create an isolated overview with
 `createOverview({ plugins: [myPlugin] })` from
 [change-overview.mjs](./change-overview.mjs). Use that instance for both
 analysis (`findChanges` or `findLocalChanges`) and rendering
