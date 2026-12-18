@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { findChanges, renderHtmlOverview, renderOverview } from "./change-overview.mjs";
+import { createOverview, findChanges, findLocalChanges, renderHtmlOverview, renderOverview } from "./change-overview.mjs";
 
 function repository(t) {
   const root = mkdtempSync(join(tmpdir(), "pr-change-overview-"));
@@ -204,8 +204,8 @@ server: {port: ${port}}
     ["app.json", [
       ['server["host.name"]', "Modified", 3, 3],
       ["server.targets[0]", "Modified", 4, 4],
-      ["server.required", "Added", undefined, 5],
       ["server.obsolete", "Removed", 5, undefined],
+      ["server.required", "Added", undefined, 5],
     ]],
     ["build.yml", [
       ["[doc 1].jobs.build.steps[0].run", "Modified", 4, 4],
@@ -215,10 +215,161 @@ server: {port: ${port}}
   assert.match(files[1].configEntries[0].diff.text, /^\+          echo new$/m);
   const repositoryUrl = "https://git.example.invalid/example/project";
   const html = renderHtmlOverview(files, { repositoryUrl });
+
   assert.match(html, /Named functions: <strong>\+0 ~0 −0<\/strong> &middot; Config entries: <strong>\+1 ~4 −1<\/strong>/);
   assert.match(html, /aria-label="Diff: build\.yml · \[doc 1\]\.jobs\.build\.steps\[0\]\.run"/);
   assert.match(html, /<code><span class="scope">&#91;doc 1&#93;\.jobs\.build\.steps&#91;0&#93;\.<\/span>run<\/code>/);
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/build.yml"`));
+});
+
+test("orders configuration entries by patch position when entries are deleted and added", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("workflow.yml", `jobs:
+  publish-preview:
+    concurrency:
+      group: extension-preview-publish
+      cancel-in-progress: true
+    steps: []
+`);
+  const base = commit();
+  write("workflow.yml", `jobs:
+  publish-preview:
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    steps: []
+`);
+  const head = commit();
+
+  const [file] = await findChanges(base, head, root);
+  const names = file.configEntries.map(({ name }) => name);
+  assert.ok(names.indexOf("jobs.publish-preview.concurrency") < names.indexOf("jobs.publish-preview.timeout-minutes"));
+});
+
+test("selects a plugin by path, grammar, and Git action and presents its entries in both reports", async (t) => {
+  const { root, write, commit } = repository(t);
+  const manifest = (title) => `${JSON.stringify({ title }, null, 2)}\n`;
+  write("release/manifest.json", manifest("v1"));
+  write("other/manifest.json", manifest("v1"));
+  const base = commit();
+  write("release/manifest.json", manifest("v2 <candidate> & notes"));
+  write("other/manifest.json", manifest("v2"));
+  write("release/added.json", manifest("new"));
+  const head = commit();
+
+  const overview = createOverview({ plugins: [{
+    id: "releaseEntries",
+    label: "Release entries",
+    matches: ({ path, grammar, kind }) => path.startsWith("release/") && grammar === "json" && kind === "Modified",
+    collect: ({ source, grammar, parse }) => parse(source, grammar, (root) => {
+      const property = root.firstNamedChild.firstNamedChild;
+      const line = property.startPosition.row + 1;
+      return new Map([["title", [{ name: "Release.title", text: property.text, line, lastLine: line }]]]);
+    }),
+    describeFile: ({ source }) => source === undefined ? undefined : JSON.parse(source).title,
+    scopeEnd: (name) => name.lastIndexOf(".") + 1,
+  }] });
+  const files = await overview.findChanges(base, head, root);
+  const byPath = new Map(files.map((file) => [file.after.path, file]));
+  const release = byPath.get("release/manifest.json");
+  assert.deepEqual(release.configEntries, []);
+  assert.deepEqual(release.releaseEntries.map(({ diff, ...entry }) => entry), [
+    { name: "Release.title", kind: "Modified", before: 2, after: 2 },
+  ]);
+  assert.match(release.releaseEntries[0].diff.text, /^\+  "title": "v2 <candidate> & notes"$/m);
+  for (const path of ["other/manifest.json", "release/added.json"]) {
+    const file = byPath.get(path);
+    assert.deepEqual(file.releaseEntries, []);
+    assert.deepEqual(file.configEntries.map(({ name }) => name), ["title"]);
+  }
+
+  const markdown = overview.renderOverview(files);
+  assert.match(markdown, /Release entries: \*\*\+0 ~1 −0\*\*/);
+  assert.match(markdown, /<code>Release\.title<\/code>/);
+  const html = overview.renderHtmlOverview(files);
+  assert.match(html, /Release entries: <strong>\+0 ~1 −0<\/strong>/);
+  assert.match(html, /<span class="scope">Release\.<\/span>title/);
+  for (const report of [markdown, html]) {
+    assert.match(report, /<small><code>v2 &#60;candidate&#62; &#38; notes<\/code><\/small>/);
+    assert.doesNotMatch(report, /<candidate>/);
+  }
+});
+
+test("selects different plugins for each path of a local rename", async (t) => {
+  const { root, git, write, commit } = repository(t);
+  const manifest = (title) => `${JSON.stringify({ title, description: "unchanged context ".repeat(12) }, null, 2)}\n`;
+  write("legacy.overview-fixture", manifest("old"));
+  commit();
+  git("mv", "legacy.overview-fixture", "settings.json");
+  write("settings.json", manifest("new"));
+
+  const overview = createOverview({ plugins: [{
+    id: "legacyEntries",
+    label: "Legacy entries",
+    matches: ({ path, kind }) => path.endsWith(".overview-fixture") && kind === "Renamed",
+    collect: ({ source }) => new Map([["title", [{
+      name: "Legacy title", text: source.split("\n")[1], line: 2, lastLine: 2,
+    }]]]),
+  }] });
+  const [file] = await overview.findLocalChanges("all", root);
+  assert.equal(file.kind, "Renamed");
+  assert.deepEqual(file.legacyEntries.map(({ name, kind, before, after }) => [name, kind, before, after]),
+    [["Legacy title", "Removed", 2, undefined]]);
+  assert.deepEqual(file.configEntries.map(({ name, kind, before, after }) => [name, kind, before, after]),
+    [["title", "Added", undefined, 2]]);
+});
+
+test("compares staged, unstaged, and untracked changes without writing to the repository", async (t) => {
+  const { root, git, write, commit } = repository(t);
+  write(".gitignore", "ignored.js\n");
+  write("src/app.js", "function keep() { return 1; }\nfunction staged() { return 1; }\nfunction unstaged() { return 1; }\n");
+  commit();
+  write("src/app.js", "function keep() { return 1; }\nfunction staged() { return 2; }\nfunction unstaged() { return 1; }\n");
+  git("add", "src/app.js");
+  write("src/app.js", "function keep() { return 1; }\nfunction staged() { return 2; }\nfunction unstaged() { return 2; }\n");
+  write("src/new.js", "function fresh() {}\n");
+  write("ignored.js", "function hidden() {}\n");
+  // Once the second of staging has passed, only the index's mtime still marks the same-size edit as racy.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const state = () => [git("--no-optional-locks", "status", "--porcelain=v2", "--untracked-files=all"), git("count-objects", "-v"), readFileSync(join(root, ".git/index"))];
+  const before = state();
+
+  const summary = (files) => files.map((file) => [file.kind, file.after.path, file.functions.map(({ kind, name }) => `${kind} ${name}`)]);
+  const cwd = join(root, "src");
+  assert.deepEqual(summary(await findLocalChanges("staged", cwd)), [["Modified", "src/app.js", ["Modified staged"]]]);
+  assert.deepEqual(summary(await findLocalChanges("unstaged", cwd)), [
+    ["Modified", "src/app.js", ["Modified unstaged"]],
+    ["Added", "src/new.js", ["Added fresh"]],
+  ]);
+  assert.deepEqual(summary(await findLocalChanges("all", cwd)), [
+    ["Modified", "src/app.js", ["Modified staged", "Modified unstaged"]],
+    ["Added", "src/new.js", ["Added fresh"]],
+  ]);
+  assert.deepEqual(state(), before);
+  assert.match(renderOverview([], { scope: "staged" }), /^## Staged changes overview\n\nNo staged changes\.\n$/);
+  await assert.rejects(findLocalChanges("everything", root), /Unknown local change scope/);
+});
+
+test("compares local changes before the first commit and rejects staged conflicts", async (t) => {
+  const { root, git, write } = repository(t);
+  write("first.js", "function first() {}\n");
+  git("add", "first.js");
+  assert.deepEqual((await findLocalChanges("staged", root)).map(({ kind, after }) => [kind, after.path]), [["Added", "first.js"]]);
+
+  const { root: conflicted, git: run, write: edit, commit } = repository(t);
+  edit("file.js", "function value() { return 0; }\n");
+  commit();
+  run("checkout", "-qb", "other");
+  edit("file.js", "function value() { return 1; }\n");
+  commit();
+  run("checkout", "-q", "base");
+  edit("file.js", "function value() { return 2; }\n");
+  commit();
+  assert.equal(spawnSync("git", ["merge", "-q", "other"], { cwd: conflicted }).status, 1);
+  await assert.rejects(findLocalChanges("staged", conflicted), /unresolved merge conflicts/);
+  const [file] = await findLocalChanges("all", conflicted);
+  assert.deepEqual([file.kind, file.after.path, file.note], ["Modified", "file.js", "Syntax errors in the after revision."]);
 });
 
 test("highlights nested YAML changes without counting them for the parent entry", async (t) => {
@@ -245,6 +396,18 @@ test("highlights nested YAML changes without counting them for the parent entry"
     "+      POSTGRES_USER: postgres",
   ]);
   assert.deepEqual([diff.added, diff.removed], [1, 0]);
+});
+
+test("omits list entries whose index shifted without changing their lines", async (t) => {
+  const { root, write, commit } = repository(t);
+  const steps = (names) => `steps:\n${names.map((name) => `  - name: ${name}\n    run: echo ${name}\n`).join("")}`;
+  write("workflow.yml", steps(["a", "b", "c"]));
+  const base = commit();
+  write("workflow.yml", steps(["a", "new", "b", "c"]));
+  const head = commit();
+
+  const [file] = await findChanges(base, head, root);
+  assert.deepEqual(file.configEntries.map(({ name }) => name), ["steps[1].name", "steps[1].run"]);
 });
 
 test("tracks TOML keys, table paths, inline tables, and array items as configuration entries", async (t) => {
@@ -279,8 +442,8 @@ required = true
     ['tool.app["host.name"]', "Modified", 3, 3],
     ["tool.app.limits.http.retry", "Modified", 4, 4],
     ["tool.app.dependencies[1]", "Modified", 7, 7],
-    ["tool.app.required", "Added", undefined, 9],
     ["tool.app.obsolete", "Removed", 9, undefined],
+    ["tool.app.required", "Added", undefined, 9],
   ]);
   const { diff } = file.configEntries.find(({ name }) => name === "tool.app.dependencies[1]");
   assert.deepEqual(diff.focus.map((index) => diff.text.split("\n")[index]), ['-  "old-addon",', '+  "new-addon",']);
@@ -587,21 +750,52 @@ function second() {
   assert.match(preview, /<fieldset class="type-filter" hidden><legend>File types<\/legend><label><input type="checkbox" value="JavaScript"><span class="file-icon" [^>]*>JS<\/span> JavaScript <small>2<\/small><\/label><label><input type="checkbox" value="Text">/);
   assert.match(preview, /<li data-type="Text">[^\n]*<span class="file-icon" style="--icon: #6e7781; --icon-text: #fff" title="Text" aria-hidden="true">TXT<\/span> <strong><button [^>]*popovertarget="(diff-\d+)"[^>]*><code>large\.txt<\/code><\/button><\/strong>[^\n]*?<dialog popover id="\1"/);
   assert.match(preview, /<li data-type="JavaScript"><details open class="file">\n<summary>[^\n]*>JS<\/span> <strong><button [^>]*popovertarget="(diff-\d+)"[^>]*><code>module\.js<\/code><\/button><\/strong>[^\n]*<\/summary>\n<ul>\n[\s\S]*?<\/ul>\n<\/details><dialog popover id="\1"/);
-  assert.match(preview, /<code>large\.txt<\/code><\/button><\/strong> <span class="diffstat" title="200 lines added, 0 removed"><span class="stat-added">\+200<\/span><span class="stat-removed">−0<\/span><span class="stat-bar" aria-hidden="true">(<i class="added"><\/i>){5}<\/span><\/span>/);
-  assert.match(preview, /<code>first<\/code><\/button> <span class="diffstat" title="1 line added, 1 removed">.*?(<i class="added"><\/i>)(<i class="removed"><\/i>)(<i class="neutral"><\/i>){3}<\/span><\/span>/);
+  assert.match(preview, /<code>large\.txt<\/code><\/button><\/strong> <span class="diffstat" role="img" title="200 lines added, 0 removed" aria-label="200 lines added, 0 removed"><i class="added" style="flex-grow: 5"><\/i><\/span>/);
+  assert.match(preview, /<code>first<\/code><\/button> <span class="diffstat" [^>]*><i class="removed" style="flex-grow: 1"><\/i><i class="added" style="flex-grow: 1"><\/i><i class="neutral" style="flex-grow: 3"><\/i><\/span>/);
   assert.doesNotMatch(preview, />Diff<\/button>/);
 });
 
 const extension = fileURLToPath(new URL("./gh-pr-change-overview", import.meta.url));
 
 test("prints GitHub CLI usage without a pull request", () => {
-  const usage = /gh pr-change-overview <pull-request-url> \[output\.html\]/;
+  const usage = /gh pr-change-overview <pull-request-url> \[output\.html\]\n\s+gh pr-change-overview --local \| --staged \| --unstaged \[output\.html\]/;
   const help = spawnSync(extension, ["--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.error?.message ?? help.stderr);
   assert.match(help.stdout, usage);
   const missing = spawnSync(extension, [], { encoding: "utf8" });
   assert.equal(missing.status, 1, missing.error?.message);
   assert.match(missing.stderr, usage);
+});
+
+test("writes standalone HTML for local changes from the calling directory", (t) => {
+  const { root, git, write, commit } = repository(t);
+  write("src/file.js", "function run() { return 1; }\n");
+  commit();
+  write("src/file.js", "function run() { return 2; }\n");
+  git("add", "src/file.js");
+  write("src/file.js", "function run() { return 3; }\n");
+  const reports = join(root, "reports");
+  write("reports/.gitignore", "*\n");
+  const env = { ...process.env, npm_lifecycle_event: "preview", INIT_CWD: join(root, "src") };
+  const runner = fileURLToPath(new URL("./preview.mjs", import.meta.url));
+  const report = (...args) => {
+    const output = execFileSync(process.execPath, [runner, ...args], { cwd: reports, encoding: "utf8", env }).trim();
+    return [output, readFileSync(output, "utf8")];
+  };
+
+  const [output, staged] = report("--staged");
+  assert.equal(output, join(reports, `${root.split("/").at(-1).toLowerCase()}-staged-changes.html`));
+  assert.match(staged, /<title>[^<]+ \(base\) — Staged changes \| Local change overview<\/title>/);
+  assert.match(staged, /class="diff-line added">\+function run\(\) \{ return 2;/);
+  assert.doesNotMatch(staged, /return 3;|\/blob\//);
+  const [, all] = report("--local", "all.html");
+  assert.match(all, /<h1>[^<]+ \(base\) — Uncommitted changes<\/h1>/);
+  assert.match(all, /class="diff-line removed">-function run\(\) \{ return 1;[\s\S]*class="diff-line added">\+function run\(\) \{ return 3;/);
+  assert.doesNotMatch(all, /return 2;/);
+
+  const conflict = spawnSync(process.execPath, [runner, "--staged", "--unstaged"], { cwd: reports, encoding: "utf8", env });
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /Use only one of --local, --staged, and --unstaged/);
 });
 
 test("writes standalone HTML for a PR URL using the reported commits", (t) => {

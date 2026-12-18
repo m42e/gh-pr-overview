@@ -10,7 +10,9 @@ run and select **Summary** to see:
   `~` modified, `−` removed.
   File names have a separate source link.
 - A diffstat for each file and tracked entry: added and removed line
-  counts with a five-block bar of their ratio, like GitHub's. A changed line
+  counts with a five-block bar of their ratio, like GitHub's (the HTML page
+  shows only a thin, dim, fixed-width bar with removals left of additions and
+  grey for the unfilled rest; hover for the counts). A changed line
   counts for the innermost entry that contains it, so edits in a nested
   function or subsection don't also count for the enclosing entry.
 - **Diff** sections you can open without leaving the summary. File previews
@@ -32,6 +34,8 @@ grammars, installed locally without a native build or per-PR downloads.
   recognized enclosing scopes; overloads with the same qualified name are grouped.
 - **Config entries:** JSON (`.json`), YAML (`.yaml`, `.yml`), and TOML (`.toml`).
   Keys and array entries appear as paths such as `jobs.build.steps[0].run`.
+  Entries that contain no changed lines are left out, such as array items whose
+  index only shifted because an item was inserted or removed before them.
   TOML tables and dotted keys contribute to the path, including arrays of tables
   such as `tool.uv.index[0].url`. Arrays are compared by index; YAML aliases
   are not expanded.
@@ -50,6 +54,41 @@ Sources larger than 2 MiB per revision are listed at file level. Large diff
 previews are shortened, and GitHub's 1 MiB summary limit can omit previews
 before it omits tree entries. The summary links to the full PR diff. The
 workflow needs no write permissions or PR comments.
+
+## Add a file plugin
+
+[overview-plugins.mjs](./overview-plugins.mjs) registers the built-in function,
+configuration, and Markdown handlers. To try a plugin without changing the
+defaults, create an isolated overview with
+`createOverview({ plugins: [myPlugin] })` from
+[change-overview.mjs](./change-overview.mjs). Use that instance for both
+analysis (`findChanges` or `findLocalChanges`) and rendering
+(`renderOverview` or `renderHtmlOverview`). Plugins are explicit, trusted
+JavaScript code; they are not discovered in the repo being analyzed.
+
+- Set a unique `id` for the entries field in the result and a `label` for its
+  summary count.
+- `matches({ path, grammar, kind, side })` selects a plugin for each available
+  revision. `path` is relative to the repository root, `grammar` may be
+  undefined, `kind` is the Git action (`Added`, `Modified`, `Removed`,
+  `Renamed`, or `Type changed`), and `side` is `before` or `after`. The first
+  matching custom plugin wins; otherwise the built-ins handle the revision.
+- `collect({ path, grammar, kind, side, source, parse })` returns a `Map` from
+  stable entry IDs to arrays of `{ name, text, line, lastLine }` records.
+  `text` is what the overview compares; lines are 1-based and inclusive.
+  Plugins can use the source directly or return
+  `parse(source, grammar, (root) => entries)` to use the shared Tree-sitter
+  parser. Return `null` for a syntax error or `{ note: "..." }` for a
+  file-level diff without entries.
+- Optionally return plain-text metadata from `describeFile(context)`. It runs
+  once for the after revision (before for a deletion) and also receives the
+  assembled `file` result. `source` can be undefined for files that are not
+  read, such as content-identical moves. Both reports show the description
+  beside the filename.
+- Optionally provide `scopeEnd(name)` to split the dimmed scope prefix from
+  the rest of the entry name in HTML, `highlightDescendants` to include nested
+  changes in the focused diff without counting them, or `emptyNote` to
+  explain why a matched file has no tracked changes.
 
 ## Run locally
 
@@ -102,7 +141,30 @@ If the output path is a symlink, it replaces the link, not its target.
 `npm run preview` still refuses to overwrite. The HTML embeds source
 excerpts, so treat it like the original PR when sharing it.
 
-### Markdown summary from local commits
+### HTML preview of uncommitted changes
+
+Run one of these from anywhere inside a Git working tree to review changes
+that aren't committed yet:
+
+```sh
+gh pr-change-overview --local     # staged, unstaged, and untracked changes vs. HEAD
+gh pr-change-overview --staged    # staged changes vs. HEAD, like git diff --staged
+gh pr-change-overview --unstaged  # unstaged and untracked changes vs. the index
+```
+
+Like `git status`, untracked files count as added unless Git ignores them.
+`--staged` and `--unstaged` need an index without merge conflicts; `--local`
+still works during a conflicted merge. Before the first commit, `HEAD` is
+treated as empty. The report has no source links, and the default output is
+named after the repository and scope, such as `gh-pr-overview-staged-changes.html`. Pass
+a different path after the option.
+
+The comparison doesn't touch the repository. It uses a copy of the index and
+writes snapshot objects to a temporary object store that is deleted afterward.
+With `npm run preview -- --staged`, the working tree is the directory you ran
+`npm` from, not the project directory.
+
+### Markdown summary from local commits or changes
 
 With the dependencies installed and both commits available:
 
@@ -113,3 +175,7 @@ BASE_SHA="$(git rev-parse origin/main)" HEAD_SHA="$(git rev-parse HEAD)" npm run
 
 Set `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY` to include commit permalinks in
 the local output.
+
+For uncommitted changes, pass `--local`, `--staged`, or `--unstaged` instead of
+setting the commits, for example
+`npm --prefix path/to/change-overview-job run --silent overview -- --staged`.

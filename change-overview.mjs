@@ -1,12 +1,16 @@
 import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { diffPreview, entryHunks, parseHunks } from "./diffs.mjs";
+import { compareEntries, createEntryParser } from "./entry-parser.mjs";
 import { fileType } from "./file-types.mjs";
-import { compareEntries, createEntryParser } from "./functions.mjs";
-import { grammarForPath, isConfigGrammar } from "./grammar-catalog.mjs";
+import { grammarForPath } from "./grammar-catalog.mjs";
+import { createPluginRegistry } from "./overview-plugins.mjs";
+import { invocationDirectory, localScopeOptions, localScopes, selectedLocalScope } from "./local-scopes.mjs";
 
 const fileKinds = { A: "Added", D: "Removed", M: "Modified", R: "Renamed", T: "Type changed" };
 const changeSymbols = { Added: "+", Modified: "~", Removed: "−", Renamed: "↔", "Type changed": "↔" };
@@ -14,13 +18,13 @@ const fullSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const maxSourceBytes = 2 * 1024 * 1024;
 const maxSummaryBytes = 1024 * 1024;
 
-function git(cwd, ...args) {
-  return execFileSync("git", ["--no-pager", ...args], { cwd, maxBuffer: 64 * 1024 * 1024 });
+function git({ cwd, env }, ...args) {
+  return execFileSync("git", ["--no-pager", ...args], { cwd, env, maxBuffer: 64 * 1024 * 1024 });
 }
 
-function changedFiles(base, head, cwd) {
+function changedFiles(base, head, repo) {
   const fields = git(
-    cwd, "diff", "--raw", "--no-abbrev", "-z", "--find-renames", "--no-relative",
+    repo, "diff", "--raw", "--no-abbrev", "-z", "--find-renames", "--no-relative",
     "--no-ext-diff", "--no-textconv", base, head, "--",
   ).toString("utf8").split("\0");
   const files = [];
@@ -62,26 +66,77 @@ function lineOwners(hunks, entries) {
   return owners;
 }
 
-async function analyzeFile(file, parser, cwd, base, head) {
-  const versions = [file.before, file.after];
-  const fileOnly = (note, diff) => ({ ...file, functions: [], configEntries: [], markdownSections: [], note, diff });
-  if (file.before?.blob === file.after?.blob) {
-    return fileOnly(file.kind === "Renamed" ? "Moved without content changes." : "Only file metadata changed.");
-  }
-  if (versions.some((version) => version && !version.mode.startsWith("100"))) {
-    return fileOnly("Not a regular source file.");
-  }
-  const sources = [];
-  for (const version of versions) {
-    if (!version) {
-      sources.push(null);
-      continue;
+function changedEntries(before, after, hunks, plugin) {
+  const entries = compareEntries(before, after);
+  if (plugin.id === "configEntries") {
+    const order = new Map();
+    let position = 0;
+    for (const hunk of hunks) {
+      for (const change of hunk.changes) {
+        if (!change) continue;
+        const [side, line] = change;
+        for (const entry of entries) {
+          if (order.has(entry)) continue;
+          if (entry[`${side}Ranges`].some(([first, last]) => first <= line && line <= last)) {
+            order.set(entry, position);
+          }
+        }
+        position++;
+      }
     }
-    const size = Number(git(cwd, "cat-file", "-s", version.blob).toString("ascii"));
-    if (size > maxSourceBytes) return fileOnly("Source exceeds the 2 MiB per revision parsing limit.");
-    const bytes = git(cwd, "cat-file", "blob", version.blob);
-    if (bytes.includes(0) || !isUtf8(bytes)) return fileOnly("Binary or non-UTF-8 content.");
-    sources.push(bytes.toString("utf8"));
+    entries.sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+  }
+  const owners = lineOwners(hunks, entries);
+  const claimed = new Set([...owners.values()].flat());
+  // Path matching also flags entries whose list index merely shifted; dropping those that own no changed lines hides them.
+  return entries.map((entry) => {
+    const { beforeRanges, afterRanges, ...rest } = entry;
+    const ranges = { before: beforeRanges, after: afterRanges };
+    const contains = ([side, line]) => ranges[side].some(([first, last]) => first <= line && line <= last);
+    // Fall back to the whole definition when a line shared with a nested entry was its only change.
+    const owns = claimed.has(entry)
+      ? (change) => owners.get(change)?.includes(entry)
+      : contains;
+    const highlights = plugin.highlightDescendants ? contains : owns;
+    return { ...rest, diff: diffPreview(entryHunks(hunks, beforeRanges, afterRanges), owns, highlights) };
+  }).filter(({ diff }) => diff && diff.added + diff.removed);
+}
+
+async function analyzeFile(file, parser, registry, repo, base, head) {
+  const snapshots = ["before", "after"].map((side) => {
+    const version = file[side];
+    if (!version) return null;
+    const context = { side, kind: file.kind, path: version.path, grammar: grammarForPath(version.path) };
+    return { version, context, plugin: registry.select(context) };
+  });
+  const [previous, current] = snapshots;
+  const primary = current ?? previous;
+  const groups = Object.fromEntries(registry.plugins.map(({ id }) => [id, []]));
+  const finish = async (note, diff) => {
+    const result = { ...file, ...groups, ...(note !== undefined && { note }), diff };
+    const description = await primary.plugin?.describeFile?.({
+      ...primary.context, source: primary.source, file: result, parse: parser.parse,
+    });
+    if (description === undefined) return result;
+    if (typeof description !== "string") {
+      throw new TypeError(`Overview plugin ${primary.plugin.id} must describe files with plain text.`);
+    }
+    return { ...result, description };
+  };
+  if (file.before?.blob === file.after?.blob) {
+    return finish(file.kind === "Renamed" ? "Moved without content changes." : "Only file metadata changed.");
+  }
+  if (snapshots.some((snapshot) => snapshot && !snapshot.version.mode.startsWith("100"))) {
+    return finish("Not a regular source file.");
+  }
+  for (const snapshot of snapshots) {
+    if (!snapshot) continue;
+    const { version } = snapshot;
+    const size = Number(git(repo, "cat-file", "-s", version.blob).toString("ascii"));
+    if (size > maxSourceBytes) return finish("Source exceeds the 2 MiB per revision parsing limit.");
+    const bytes = git(repo, "cat-file", "blob", version.blob);
+    if (bytes.includes(0) || !isUtf8(bytes)) return finish("Binary or non-UTF-8 content.");
+    snapshot.source = bytes.toString("utf8");
   }
 
   const { before, after } = file;
@@ -89,68 +144,115 @@ async function analyzeFile(file, parser, cwd, base, head) {
     ? [before.blob, after.blob]
     : ["--no-renames", `--diff-filter=${before ? "D" : "A"}`, base, head, "--", `:(top,literal)${(after ?? before).path}`];
   const hunks = parseHunks(git(
-    cwd, "-c", "diff.suppressBlankEmpty=false", "diff", "--patch", "--unified=3",
+    repo, "-c", "diff.suppressBlankEmpty=false", "diff", "--patch", "--unified=3",
     "--no-color", "--no-relative", "--no-ext-diff", "--no-textconv", ...diffArgs,
   ).toString("utf8"));
   const diff = diffPreview(hunks);
-  const grammars = versions.map((version) => version ? grammarForPath(version.path) : null);
-  if (grammars.includes(undefined)) return fileOnly("No structure parser for this file type.", diff);
-
-  const snapshots = [];
-  const empty = new Map();
-  let tracksEntries = false;
-  for (const [index, source] of sources.entries()) {
-    if (source === null) {
-      snapshots.push(empty);
-      continue;
+  if (snapshots.some((snapshot) => snapshot && !snapshot.plugin)) {
+    return finish("No structure parser for this file type.", diff);
+  }
+  for (const snapshot of snapshots) {
+    if (!snapshot) continue;
+    const { context, plugin, source } = snapshot;
+    const parsed = await plugin.collect({ ...context, source, parse: parser.parse });
+    if (parsed === null) return finish(`Syntax errors in the ${context.side} revision.`, diff);
+    if (parsed instanceof Map) {
+      snapshot.entries = parsed;
+    } else if (typeof parsed?.note === "string" && parsed.note.trim()) {
+      snapshot.note = parsed.note;
+    } else {
+      throw new TypeError(`Overview plugin ${plugin.id} must return an entry map, a file note, or null.`);
     }
-    const parsed = await parser.parse(source, grammars[index]);
-    if (!parsed) return fileOnly(`Syntax errors in the ${index === 0 ? "before" : "after"} revision.`, diff);
-    tracksEntries ||= parsed.tracksEntries;
-    snapshots.push(parsed.entries);
   }
-  if (!tracksEntries) return fileOnly("Parsed successfully; this grammar has no function tracking.", diff);
-  const categories = grammars.map((grammar) => grammar === "markdown" ? "markdown" : isConfigGrammar(grammar) ? "config" : "functions");
-  const changes = (category) => {
-    const entries = compareEntries(...snapshots.map((snapshot, index) => categories[index] === category ? snapshot : empty));
-    const owners = lineOwners(hunks, entries);
-    const claimed = new Set([...owners.values()].flat());
-    return entries.map((entry) => {
-      const { beforeRanges, afterRanges, ...rest } = entry;
-      const ranges = { before: beforeRanges, after: afterRanges };
-      const contains = ([side, line]) => ranges[side].some(([first, last]) => first <= line && line <= last);
-      // Fall back to the whole definition when a line shared with a nested entry was its only change.
-      const owns = claimed.has(entry)
-        ? (change) => owners.get(change)?.includes(entry)
-        : contains;
-      const highlights = category === "config" ? contains : owns;
-      return { ...rest, diff: diffPreview(entryHunks(hunks, beforeRanges, afterRanges), owns, highlights) };
-    });
-  };
-  const functions = changes("functions");
-  const configEntries = changes("config");
-  const markdownSections = changes("markdown");
-  if (!functions.length && !configEntries.length && !markdownSections.length) {
-    const note = categories.includes("markdown") ? "No Markdown section changes detected."
-      : categories.includes("config") ? "No configuration entry changes detected." : "No named function changes detected.";
-    return fileOnly(note, diff);
+
+  const trackers = registry.plugins.filter((plugin) =>
+    snapshots.some((snapshot) => snapshot?.plugin === plugin && snapshot.entries),
+  );
+  if (!trackers.length) return finish(primary.note, diff);
+  const empty = new Map();
+  for (const plugin of trackers) {
+    const [beforeEntries, afterEntries] = snapshots.map((snapshot) =>
+      snapshot?.plugin === plugin ? snapshot.entries ?? empty : empty,
+    );
+    groups[plugin.id] = changedEntries(beforeEntries, afterEntries, hunks, plugin);
   }
-  return { ...file, functions, configEntries, markdownSections, diff };
+  const note = trackers.some(({ id }) => groups[id].length)
+    ? undefined
+    : trackers.at(-1).emptyNote ?? "No tracked entry changes detected.";
+  return finish(note, diff);
 }
 
-export async function findChanges(base, head, cwd = process.cwd()) {
+async function findCommittedChanges(base, head, cwd, registry) {
   if (!fullSha.test(base) || !fullSha.test(head)) {
     throw new Error("BASE_SHA and HEAD_SHA must be full Git commit hashes.");
   }
-  const mergeBase = git(cwd, "merge-base", base, head).toString("ascii").trim();
-  const files = changedFiles(mergeBase, head, cwd);
+  const repo = { cwd };
+  const mergeBase = git(repo, "merge-base", base, head).toString("ascii").trim();
+  return analyzeChanges(repo, mergeBase, head, registry);
+}
+
+async function analyzeChanges(repo, base, head, registry) {
+  const files = changedFiles(base, head, repo);
   const parser = await createEntryParser();
   try {
     const changes = [];
-    for (const file of files) changes.push(await analyzeFile(file, parser, cwd, mergeBase, head));
+    for (const file of files) changes.push(await analyzeFile(file, parser, registry, repo, base, head));
     return changes;
   } finally {
     parser.delete();
+  }
+}
+
+async function findWorkingTreeChanges(scope, cwd, registry) {
+  const { from, to } = localScopes[scope] ?? {};
+  if (!from) throw new Error(`Unknown local change scope: ${scope}. Use ${Object.keys(localScopes).join(", ")}.`);
+  const output = (repo, ...args) => git(repo, ...args).toString("utf8").trim();
+  if (output({ cwd }, "rev-parse", "--is-inside-work-tree") !== "true") {
+    throw new Error("Local changes need a Git working tree.");
+  }
+  const [objects, index] = output({ cwd }, "rev-parse", "--git-path", "objects", "--git-path", "index").split("\n");
+  // Snapshot trees go to a scratch object store; the repository's own objects are only read, as alternates.
+  const scratch = mkdtempSync(join(tmpdir(), "change-overview-"));
+  try {
+    mkdirSync(join(scratch, "objects"));
+    const alternates = [resolve(cwd, objects), process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean);
+    // `write-tree` caches trees in the index it reads, so even the staged snapshot works on a copy.
+    // Its entries' file stats let `git add` skip unchanged files; the copy's own mtime must stay that of the
+    // original, or files edited in the second they were staged would no longer look racy and be skipped too.
+    const indexCopy = join(scratch, "index");
+    if (existsSync(resolve(cwd, index))) cpSync(resolve(cwd, index), indexCopy, { preserveTimestamps: true });
+    const repo = {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_INDEX_FILE: indexCopy,
+        GIT_OBJECT_DIRECTORY: join(scratch, "objects"),
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.join(delimiter),
+      },
+    };
+    const snapshots = {
+      HEAD() {
+        try {
+          return output(repo, "rev-parse", "--verify", "--quiet", "HEAD^{tree}");
+        } catch {
+          return output(repo, "hash-object", "-t", "tree", "--stdin");
+        }
+      },
+      index() {
+        if (output(repo, "ls-files", "--unmerged", "--", ":/")) {
+          throw new Error("The index has unresolved merge conflicts. Resolve them, or compare all local changes instead.");
+        }
+        return output(repo, "write-tree");
+      },
+      // Scopes snapshot the index before the working tree, so staging into the copy comes last.
+      worktree() {
+        git(repo, "add", "--all", "--", ":/");
+        return output(repo, "write-tree");
+      },
+    };
+    return await analyzeChanges(repo, snapshots[from](), snapshots[to](), registry);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -175,11 +277,12 @@ function sourceLink(repositoryUrl, version, label, { line, title }) {
   return link(`${repositoryUrl}/blob/${version.revision}/${path}${line ? `#L${line}` : ""}`, label, title);
 }
 
-function fileLabel({ before, after }, name, repositoryUrl, diff) {
+function fileLabel({ before, after, description }, name, repositoryUrl, diff) {
   const renamed = before && after && before.path !== after.path;
   const source = (version, title) => repositoryUrl ? sourceLink(repositoryUrl, version, "↗", { title }) : "";
   const metadata = [source(after ?? before, renamed ? "View source after rename" : "View file source")];
   if (renamed) metadata.push(`from ${code(before.path)} ${source(before, "View source before rename")}`.trimEnd());
+  if (description) metadata.push(code(description));
   const details = metadata.filter(Boolean).join(" &middot; ");
   return `<strong>${diffName(code(name), diff)}</strong>${details ? ` ${secondary(details)}` : ""}`;
 }
@@ -204,14 +307,16 @@ function diffStat(diff, html) {
     const bar = blocks.map(([kind, count]) => symbols[kind].repeat(count)).join("");
     return ` ${secondary(`<code>+${added} −${removed}</code> <span role="img" aria-label="${description}">${bar}</span>`)}`;
   }
-  const bar = blocks.map(([kind, count]) => `<i class="${kind}"></i>`.repeat(count)).join("");
-  return ` <span class="diffstat" title="${description}"><span class="stat-added">+${added}</span>` +
-    `<span class="stat-removed">−${removed}</span><span class="stat-bar" aria-hidden="true">${bar}</span></span>`;
+  // HTML draws the blocks as one thin fixed-width bar, removals left of additions; counts only appear in the tooltip.
+  const bar = [["removed", minus], ["added", plus], ["neutral", statBlocks - plus - minus]]
+    .filter(([, count]) => count)
+    .map(([kind, count]) => `<i class="${kind}" style="flex-grow: ${count}"></i>`).join("");
+  return ` <span class="diffstat" role="img" title="${description}" aria-label="${description}">${bar}</span>`;
 }
 
 // The trigger may sit in a file's <summary>; the body must not, or clicks in it would toggle the file.
-function renderDiff({ text, truncated, focus = [] }, title, id) {
-  const note = truncated ? `<p>${secondary("Preview shortened. Open the full PR diff for the rest.")}</p>` : "";
+function renderDiff({ text, truncated, focus = [] }, title, id, shortened) {
+  const note = truncated ? `<p>${secondary(shortened)}</p>` : "";
   const escapePatch = (value) => escapeHtml(value).replace(/[\r\n]/g, entity);
   if (!id) {
     return { body: `\n<details><summary>${secondary("Diff")}</summary><pre><code>${escapePatch(text)}</code></pre>${note}</details>` };
@@ -237,32 +342,6 @@ const diffName = (label, { id, title }) => id
   ? `<button type="button" class="diff-trigger" popovertarget="${id}" aria-label="Diff: ${title}">${label}</button>`
   : label;
 
-// Where the enclosing scopes of a qualified name end; separators inside brackets, such as computed keys, don't count.
-function scopeEnd(name, separators) {
-  let end = 0;
-  let depth = 0;
-  for (let index = 0; index < name.length; index++) {
-    if (depth === 0) {
-      if (name[index] === "[" && index > 0 && separators.includes("[")) end = index;
-      const separator = separators.find((candidate) => candidate !== "[" && name.startsWith(candidate, index));
-      if (separator) {
-        end = index + separator.length;
-        index += separator.length - 1;
-        continue;
-      }
-    }
-    if ("([{".includes(name[index])) depth++;
-    else if (")]}".includes(name[index])) depth = Math.max(0, depth - 1);
-  }
-  return end < name.length ? end : 0;
-}
-
-// Headings may contain dots or brackets, so only the outline separator splits section names.
-function sectionScopeEnd(name) {
-  const index = name.lastIndexOf(" › ");
-  return index < 0 ? 0 : index + " › ".length;
-}
-
 const fileIcon = ({ name, label, color, textColor }) =>
   `<span class="file-icon" style="--icon: ${color}; --icon-text: ${textColor}" title="${escapeHtml(name)}" aria-hidden="true">${escapeHtml(label)}</span> `;
 
@@ -281,16 +360,14 @@ function typeFilter(files) {
   return `<fieldset class="type-filter" hidden><legend>File types</legend>${options.join("")}<small role="status"></small></fieldset>\n`;
 }
 
-function renderFile(file, name, repositoryUrl, showDiff, html) {
+function renderFile(file, name, plugins, repositoryUrl, showDiff, html) {
   const path = (file.after ?? file.before).path;
   const diff = showDiff(file.diff, path);
   const type = html && fileType(path);
   const label = `${changeSymbol(file.kind)} ${html ? fileIcon(type) : ""}${fileLabel(file, name, repositoryUrl, diff)}${diffStat(file.diff, html)}`;
-  const entries = [
-    ...file.functions.map((entry) => ({ ...entry, scopeEnd: scopeEnd(entry.name, [".", "::"]) })),
-    ...(file.configEntries ?? []).map((entry) => ({ ...entry, scopeEnd: scopeEnd(entry.name, [".", "["]) })),
-    ...(file.markdownSections ?? []).map((entry) => ({ ...entry, scopeEnd: sectionScopeEnd(entry.name) })),
-  ];
+  const entries = plugins.flatMap(({ id, scopeEnd }) =>
+    (file[id] ?? []).map((entry) => ({ ...entry, scopeEnd: scopeEnd?.(entry.name) })),
+  );
   const item = html ? `<li data-type="${escapeHtml(type.name)}">` : "<li>";
   if (!entries.length) return `${item}${label} ${secondary(`&middot; ${escapeHtml(file.note)}`)}${diff.body}</li>\n`;
   const rows = entries.map(({ kind, name, scopeEnd, diff }) => {
@@ -305,7 +382,7 @@ function renderFile(file, name, repositoryUrl, showDiff, html) {
   return `${item}<details open class="file">\n<summary>${label}</summary>${inside}\n<ul>\n${rows.join("")}</ul>\n</details>${after}\n</li>\n`;
 }
 
-function renderTree(files, repositoryUrl, remaining, showDiff = noDiff, asHtml = false) {
+function renderTree(files, plugins, repositoryUrl, remaining, showDiff = noDiff, asHtml = false) {
   const directory = () => ({ folders: new Map(), files: [] });
   const root = directory();
   for (const file of files) {
@@ -333,7 +410,7 @@ function renderTree(files, repositoryUrl, remaining, showDiff = noDiff, asHtml =
       if (html) entries.push(html);
     }
     for (const { file, name } of node.files) {
-      const html = renderFile(file, name, repositoryUrl, showDiff, asHtml);
+      const html = renderFile(file, name, plugins, repositoryUrl, showDiff, asHtml);
       const size = Buffer.byteLength(html);
       if (size > remaining) {
         omitted = true;
@@ -350,21 +427,32 @@ function renderTree(files, repositoryUrl, remaining, showDiff = noDiff, asHtml =
   return { html, omitted };
 }
 
-const emptyOverview = "No files changed relative to the PR merge base.";
+// PR reports compare against the merge base; local reports name the compared snapshots instead.
+function reportText(scope) {
+  const local = scope && localScopes[scope];
+  if (scope && !local) throw new Error(`Unknown local change scope: ${scope}.`);
+  return local
+    ? { heading: `${local.label} overview`, empty: local.empty, shortened: "Preview shortened." }
+    : {
+      heading: "PR change overview",
+      empty: "No files changed relative to the PR merge base.",
+      shortened: "Preview shortened. Open the full PR diff for the rest.",
+    };
+}
 
-function overviewCounts(files, bold) {
-  const functions = { Added: 0, Modified: 0, Removed: 0 };
-  const configs = { Added: 0, Modified: 0, Removed: 0 };
-  const sections = { Added: 0, Modified: 0, Removed: 0 };
-  for (const file of files) {
-    for (const fn of file.functions) functions[fn.kind]++;
-    for (const config of file.configEntries ?? []) configs[config.kind]++;
-    for (const section of file.markdownSections ?? []) sections[section.kind]++;
+function overviewCounts(files, plugins, bold) {
+  const summary = [bold(`${files.length} ${files.length === 1 ? "file" : "files"} changed`)];
+  for (const { id, label, showEmptyCount } of plugins) {
+    const counts = { Added: 0, Modified: 0, Removed: 0 };
+    for (const file of files) {
+      for (const entry of file[id] ?? []) counts[entry.kind]++;
+    }
+    const { Added, Modified, Removed } = counts;
+    if (showEmptyCount || Added || Modified || Removed) {
+      summary.push(`${escapeHtml(label)}: ${bold(`+${Added} ~${Modified} −${Removed}`)}`);
+    }
   }
-  const counts = ({ Added, Modified, Removed }) => bold(`+${Added} ~${Modified} −${Removed}`);
-  const configSummary = configs.Added || configs.Modified || configs.Removed ? ` &middot; Config entries: ${counts(configs)}` : "";
-  const sectionSummary = sections.Added || sections.Modified || sections.Removed ? ` &middot; Markdown sections: ${counts(sections)}` : "";
-  return `${bold(`${files.length} ${files.length === 1 ? "file" : "files"} changed`)} &middot; Named functions: ${counts(functions)}${configSummary}${sectionSummary}.`;
+  return `${summary.join(" &middot; ")}.`;
 }
 
 function prDiffLink(repositoryUrl, prNumber) {
@@ -373,25 +461,26 @@ function prDiffLink(repositoryUrl, prNumber) {
     : "";
 }
 
-export function renderOverview(files, { repositoryUrl, prNumber } = {}) {
-  const title = "## PR change overview\n\n";
-  if (!files.length) return `${title}${emptyOverview}\n`;
-  const header = `${title}${overviewCounts(files, (label) => `**${label}**`)}\n\n`;
+function renderMarkdown(files, plugins, { repositoryUrl, prNumber, scope } = {}) {
+  const text = reportText(scope);
+  const title = `## ${text.heading}\n\n`;
+  if (!files.length) return `${title}${text.empty}\n`;
+  const header = `${title}${overviewCounts(files, plugins, (label) => `**${label}**`)}\n\n`;
   const prLink = prDiffLink(repositoryUrl, prNumber);
   const footer = prLink ? `${prLink}\n` : "";
   const heading = "### Changed files\n\n";
   const limitNotice = "\n> Some entries were omitted to fit GitHub's 1 MiB job summary limit.\n";
   const diffLimitNotice = "\n> Some diff previews were omitted to fit GitHub's 1 MiB job summary limit.\n";
   const available = maxSummaryBytes - Buffer.byteLength(header + heading + footer + limitNotice + diffLimitNotice);
-  const { html, omitted } = renderTree(files, repositoryUrl, available);
+  const { html, omitted } = renderTree(files, plugins, repositoryUrl, available);
   if (omitted) return header + (html ? heading + html : "") + footer + limitNotice;
 
   // Fit the tree first; inline patches must not displace its entries.
   let patchBudget = available - Buffer.byteLength(html);
   let diffsOmitted = false;
-  const withDiffs = renderTree(files, repositoryUrl, available, (diff, title) => {
+  const withDiffs = renderTree(files, plugins, repositoryUrl, available, (diff, title) => {
     if (!diff) return noDiff();
-    const preview = renderDiff(diff, title);
+    const preview = renderDiff(diff, title, undefined, text.shortened);
     const size = Buffer.byteLength(preview.body);
     if (size > patchBudget) {
       diffsOmitted = true;
@@ -403,22 +492,39 @@ export function renderOverview(files, { repositoryUrl, prNumber } = {}) {
   return header + heading + withDiffs.html + footer + (diffsOmitted ? diffLimitNotice : "");
 }
 
-// The preview page's <h1> already names the PR, so the report adds no headings of its own.
-export function renderHtmlOverview(files, { repositoryUrl, prNumber } = {}) {
-  if (!files.length) return `<p>${emptyOverview}</p>\n`;
-  const summary = `<p>${overviewCounts(files, (label) => `<strong>${label}</strong>`)}</p>\n`;
+// The preview page's <h1> already names the PR or local scope, so the report adds no headings of its own.
+function renderHtml(files, plugins, { repositoryUrl, prNumber, scope } = {}) {
+  const text = reportText(scope);
+  if (!files.length) return `<p>${text.empty}</p>\n`;
+  const summary = `<p>${overviewCounts(files, plugins, (label) => `<strong>${label}</strong>`)}</p>\n`;
   let id = 0;
-  const { html } = renderTree(files, repositoryUrl, Infinity, (diff, name) =>
-    diff ? renderDiff(diff, name, `diff-${++id}`) : noDiff(), true,
+  const { html } = renderTree(files, plugins, repositoryUrl, Infinity, (diff, name) =>
+    diff ? renderDiff(diff, name, `diff-${++id}`, text.shortened) : noDiff(), true,
   );
   const prLink = prDiffLink(repositoryUrl, prNumber);
   return `${summary}${typeFilter(files)}${html}${prLink ? `<p>${prLink}</p>\n` : ""}`;
 }
 
+export function createOverview({ plugins = [] } = {}) {
+  const registry = createPluginRegistry(plugins);
+  return {
+    findChanges: (base, head, cwd = process.cwd()) => findCommittedChanges(base, head, cwd, registry),
+    findLocalChanges: (scope = "all", cwd = process.cwd()) => findWorkingTreeChanges(scope, cwd, registry),
+    renderOverview: (files, options) => renderMarkdown(files, registry.plugins, options),
+    renderHtmlOverview: (files, options) => renderHtml(files, registry.plugins, options),
+  };
+}
+
+export const { findChanges, findLocalChanges, renderOverview, renderHtmlOverview } = createOverview();
+
 async function main() {
+  const { values } = parseArgs({ options: localScopeOptions });
+  const scope = selectedLocalScope(values);
   const { BASE_SHA, HEAD_SHA, PR_NUMBER, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY } = process.env;
   const repositoryUrl = GITHUB_SERVER_URL && GITHUB_REPOSITORY && `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}`;
-  const summary = renderOverview(await findChanges(BASE_SHA, HEAD_SHA), { repositoryUrl, prNumber: PR_NUMBER });
+  const summary = scope
+    ? renderOverview(await findLocalChanges(scope, invocationDirectory()), { scope })
+    : renderOverview(await findChanges(BASE_SHA, HEAD_SHA), { repositoryUrl, prNumber: PR_NUMBER });
   if (GITHUB_STEP_SUMMARY) {
     appendFileSync(GITHUB_STEP_SUMMARY, summary);
   } else {

@@ -1,11 +1,4 @@
-import treeSitter from "@vscode/tree-sitter-wasm";
-import { collectConfigEntries } from "./config-entries.mjs";
-import { grammarAsset, hasDedicatedFunctions, isConfigGrammar, tagQuerySource } from "./grammar-catalog.mjs";
-import { collectMarkdownSections } from "./markdown-sections.mjs";
-
-const { Language, Parser, Query } = treeSitter;
-const languages = new Map();
-let initialization;
+import { hasDedicatedFunctions } from "./grammar-catalog.mjs";
 
 const declarations = new Set([
   "function_definition", "function_declaration", "generator_function_declaration",
@@ -230,72 +223,8 @@ function collectFunctions(root, source, grammar, tags) {
   return functions;
 }
 
-export async function createEntryParser() {
-  await (initialization ??= Parser.init());
-  const parser = new Parser();
-  const queries = new Map();
-  return {
-    async parse(source, grammar) {
-      if (grammar === "json") {
-        try {
-          JSON.parse(source);
-        } catch (error) {
-          if (error instanceof SyntaxError) return null;
-          throw error;
-        }
-      }
-      if (!languages.has(grammar)) {
-        languages.set(grammar, Language.load(grammarAsset(grammar)));
-      }
-      const language = await languages.get(grammar);
-      parser.setLanguage(language);
-      // The Markdown grammar expects a line ending even after the last heading.
-      const input = grammar === "markdown" && !source.endsWith("\n") ? `${source}\n` : source;
-      const tree = parser.parse(input);
-      if (!tree) throw new Error(`Tree-sitter did not return a ${grammar} syntax tree.`);
-      try {
-        const { rootNode } = tree;
-        if (rootNode.hasError) return null;
-        if (isConfigGrammar(grammar)) return { entries: collectConfigEntries(rootNode, grammar), tracksEntries: true };
-        if (grammar === "markdown") return { entries: collectMarkdownSections(rootNode, source), tracksEntries: true };
-        if (hasDedicatedFunctions(grammar)) return { entries: collectFunctions(rootNode, source, grammar), tracksEntries: true };
-        if (!queries.has(grammar)) {
-          const tags = tagQuerySource(grammar);
-          queries.set(grammar, tags ? new Query(language, tags) : null);
-        }
-        const query = queries.get(grammar);
-        const entries = query ? collectFunctions(rootNode, source, grammar, namedTags(query, rootNode, grammar)) : new Map();
-        return { entries, tracksEntries: Boolean(query) };
-      } catch (error) {
-        if (grammar === "toml" && error instanceof SyntaxError) return null;
-        throw error;
-      } finally {
-        tree.delete();
-      }
-    },
-    delete() {
-      for (const query of queries.values()) query?.delete();
-      parser.delete();
-    },
-  };
-}
-
-export function compareEntries(before, after) {
-  const changes = [];
-  for (const key of new Set([...after.keys(), ...before.keys()])) {
-    const previous = before.get(key) ?? [];
-    const current = after.get(key) ?? [];
-    const mismatch = previous.findIndex(({ text }, index) => text !== current[index]?.text);
-    if (mismatch === -1 && previous.length === current.length) continue;
-    const index = mismatch === -1 ? previous.length : mismatch;
-    changes.push({
-      name: (current[0] ?? previous[0]).name,
-      kind: previous.length === 0 ? "Added" : current.length === 0 ? "Removed" : "Modified",
-      before: (previous[index] ?? previous[0])?.line,
-      after: (current[index] ?? current[0])?.line,
-      beforeRanges: previous.map(({ line, firstLine, lastLine }) => [firstLine ?? line, lastLine]),
-      afterRanges: current.map(({ line, firstLine, lastLine }) => [firstLine ?? line, lastLine]),
-    });
-  }
-  return changes;
+export function collectFunctionEntries(root, source, grammar, tagQuery) {
+  if (hasDedicatedFunctions(grammar)) return collectFunctions(root, source, grammar);
+  const query = tagQuery();
+  return query ? collectFunctions(root, source, grammar, namedTags(query, root, grammar)) : undefined;
 }

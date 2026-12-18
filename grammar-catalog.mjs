@@ -62,7 +62,6 @@ const filenames = new Map([
   ["module.bazel", "starlark"], ["workspace.bazel", "starlark"],
 ]);
 
-export const isConfigGrammar = (grammar) => configWasm.has(grammar) || grammar === "toml";
 export const hasDedicatedFunctions = (grammar) => dedicated.has(grammar);
 
 export function grammarForPath(path) {
