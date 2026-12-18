@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+import { runPreview } from "./preview.mjs";
+
+await runPreview({ asExtension: true });

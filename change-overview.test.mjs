@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
@@ -216,7 +217,173 @@ server: {port: ${port}}
   const html = renderHtmlOverview(files, { repositoryUrl });
   assert.match(html, /Named functions: <strong>\+0 ~0 −0<\/strong> &middot; Config entries: <strong>\+1 ~4 −1<\/strong>/);
   assert.match(html, /aria-label="Diff: build\.yml · \[doc 1\]\.jobs\.build\.steps\[0\]\.run"/);
-  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/build.yml#L4`));
+  assert.match(html, /<code><span class="scope">&#91;doc 1&#93;\.jobs\.build\.steps&#91;0&#93;\.<\/span>run<\/code>/);
+  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/build.yml"`));
+});
+
+test("highlights nested YAML changes without counting them for the parent entry", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("compose.yaml", "services: {}\n");
+  const base = commit();
+  write("compose.yaml", `services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: postgres
+    volumes:
+      - data:/var/lib/postgresql/data
+`);
+  const head = commit();
+
+  const [file] = await findChanges(base, head, root);
+  const { diff } = file.configEntries.find(({ name }) => name === "services.postgres.environment");
+  assert.match(diff.text, /^\+    volumes:$/m);
+  assert.deepEqual(diff.focus.map((index) => diff.text.split("\n")[index]), [
+    "+    environment:",
+    "+      POSTGRES_DB: app",
+    "+      POSTGRES_USER: postgres",
+  ]);
+  assert.deepEqual([diff.added, diff.removed], [1, 0]);
+});
+
+test("tracks TOML keys, table paths, inline tables, and array items as configuration entries", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("pyproject.toml", `version = 1
+['tool'.app]
+"host.name" = "old"
+limits = { http.retry = 1, stable = true }
+dependencies = [
+  "core",
+  "old-addon",
+]
+obsolete = true
+`);
+  const base = commit();
+  write("pyproject.toml", String.raw`version = 2
+["\u0074ool".app]
+'host.name' = "new"
+limits = { http . retry = 2, stable = true }
+dependencies = [
+  "core",
+  "new-addon",
+]
+required = true
+`);
+  const head = commit();
+
+  const [file] = await findChanges(base, head, root);
+  assert.deepEqual(file.functions, []);
+  assert.deepEqual(file.configEntries.map(({ name, kind, before, after }) => [name, kind, before, after]), [
+    ["version", "Modified", 1, 1],
+    ['tool.app["host.name"]', "Modified", 3, 3],
+    ["tool.app.limits.http.retry", "Modified", 4, 4],
+    ["tool.app.dependencies[1]", "Modified", 7, 7],
+    ["tool.app.required", "Added", undefined, 9],
+    ["tool.app.obsolete", "Removed", 9, undefined],
+  ]);
+  const { diff } = file.configEntries.find(({ name }) => name === "tool.app.dependencies[1]");
+  assert.deepEqual(diff.focus.map((index) => diff.text.split("\n")[index]), ['-  "old-addon",', '+  "new-addon",']);
+  const repositoryUrl = "https://git.example.invalid/example/project";
+  const html = renderHtmlOverview([file], { repositoryUrl });
+  assert.match(html, /Config entries: <strong>\+1 ~4 −1<\/strong>/);
+  assert.match(html, /aria-label="Diff: pyproject\.toml · tool\.app\.limits\.http\.retry"/);
+  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/pyproject.toml"`));
+});
+
+test("indexes TOML arrays of tables and attaches subtables to the latest element", async (t) => {
+  const { root, write, commit } = repository(t);
+  const config = (priority, mirror, extra) => `[[sources]]
+name = "first"
+[sources.settings]
+priority = 1
+[[sources.mirrors]]
+url = "first"
+${extra}[[sources]]
+name = "second"
+[sources.settings]
+priority = ${priority}
+[[sources.mirrors]]
+url = "${mirror}"
+`;
+  write("sources.toml", config(2, "second", ""));
+  const base = commit();
+  write("sources.toml", config(3, "new", '[[sources.mirrors]]\nurl = "backup"\n'));
+  const head = commit();
+
+  const [file] = await findChanges(base, head, root);
+  assert.deepEqual(file.configEntries.map(({ name, kind, before, after }) => [name, kind, before, after]), [
+    ["sources[0].mirrors[1]", "Added", undefined, 7],
+    ["sources[0].mirrors[1].url", "Added", undefined, 8],
+    ["sources[1].settings.priority", "Modified", 10, 12],
+    ["sources[1].mirrors[0].url", "Modified", 12, 14],
+  ]);
+  const { diff } = file.configEntries[0];
+  assert.deepEqual(diff.focus.map((index) => diff.text.split("\n")[index]), ["+[[sources.mirrors]]", '+url = "backup"']);
+  assert.deepEqual([diff.added, diff.removed], [1, 0]);
+});
+
+test("tracks Markdown outline changes with section links and focused diffs", async (t) => {
+  const { root, write, commit } = repository(t);
+  const doc = (body, finalSection) => [
+    "---", "title: Docs", "---", "Preamble", "",
+    "# Guide ##", "", "Intro", "",
+    "Setup", "-----", "", body, "",
+    "```md", "# Not a section", "```", "",
+    "> ## Quoted", "",
+    "### Flags", "", "same", "",
+    `## ${finalSection}`,
+  ].join("\n");
+  write("guide.markdown", doc("old command", "Obsolete"));
+  write("notes.md", "No headings here.\n");
+  const base = commit();
+  write("guide.markdown", doc("new command", "Next"));
+  write("notes.md", "Still no headings.\n");
+  const head = commit();
+  const [guide, notes] = await findChanges(base, head, root);
+  assert.deepEqual(guide.functions, []);
+  assert.deepEqual(guide.markdownSections.map(({ diff, ...section }) => section), [
+    { name: "Guide › Setup", kind: "Modified", before: 10, after: 10 },
+    { name: "Guide › Next", kind: "Added", before: undefined, after: 25 },
+    { name: "Guide › Obsolete", kind: "Removed", before: 25, after: undefined },
+  ]);
+  const { diff } = guide.markdownSections[0];
+  assert.equal(diff.added, 1);
+  assert.equal(diff.removed, 1);
+  assert.deepEqual(diff.focus.map((index) => diff.text.split("\n")[index]), ["-old command", "+new command"]);
+  assert.equal(notes.note, "No Markdown section changes detected.");
+  assert.match(notes.diff.text, /^\+Still no headings\.$/m);
+
+  const repositoryUrl = "https://git.example.invalid/example/project";
+  const html = renderHtmlOverview([guide, notes], { repositoryUrl });
+  assert.match(html, /Markdown sections: <strong>\+1 ~1 −1<\/strong>/);
+  assert.match(html, /aria-label="Diff: guide\.markdown · Guide › Setup"/);
+  assert.match(html, /<code><span class="scope">Guide › <\/span>Setup<\/code>/);
+  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/guide.markdown"`));
+});
+
+test("distinguishes repeated Markdown headings and ignores headings inside fenced code", async (t) => {
+  const { root, write, commit } = repository(t);
+  const doc = (example, child) => `Title
+=====
+
+## Usage
+
+## Usage
+
+~~~md
+# ${example}
+~~~
+${child}`;
+  write("docs.md", doc("Old", ""));
+  const base = commit();
+  write("docs.md", doc("New", "\n### Details\n"));
+  const head = commit();
+  const [file] = await findChanges(base, head, root);
+  assert.deepEqual(file.markdownSections.map(({ name, kind, before, after }) => [name, kind, before, after]), [
+    ["Title › Usage", "Modified", 6, 6],
+    ["Title › Usage › Details", "Added", undefined, 12],
+  ]);
 });
 
 test("uses bundled function tags and retains diffs for parse-only grammars", async (t) => {
@@ -254,6 +421,24 @@ class Other {
   assert.match(files.get("unknown.txt").note, /No structure parser/);
 });
 
+test("uses supplemental grammar packages for new extensions and filenames", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("src/styles.SCSS", "$color: blue;\nbody { color: $color; }\n");
+  const base = commit();
+  write("src/styles.SCSS", "$color: red;\nbody { color: $color; }\n");
+  write("tools/BUILD.bazel", 'load("//tools:rule.bzl", "rule")\n');
+  write("infra/main.bicep", "param name string = (\n");
+  const head = commit();
+
+  const files = new Map((await findChanges(base, head, root)).map((file) => [file.after.path, file]));
+  for (const path of ["src/styles.SCSS", "tools/BUILD.bazel"]) {
+    assert.match(files.get(path).note, /Parsed successfully/);
+    assert.equal(files.get(path).functions.length, 0);
+    assert.ok(files.get(path).diff.text);
+  }
+  assert.equal(files.get("infra/main.bicep").note, "Syntax errors in the after revision.");
+});
+
 test("keeps moves, syntax errors, and changes outside functions visible at file level", async (t) => {
   const { root, git, write, commit } = repository(t);
   write("old.py", "def stable():\n    pass\n");
@@ -265,6 +450,7 @@ test("keeps moves, syntax errors, and changes outside functions visible at file 
   write("broken.js", "function stable( {\n");
   write("bytes.py", Buffer.from([0x61, 0x00, 0x62]));
   write("invalid.json", '{"valid":false,}\n');
+  write("invalid.toml", '"\\UFFFFFFFF" = true\n');
   write("notes.md", "# Updated docs\n");
   const head = commit();
 
@@ -273,14 +459,18 @@ test("keeps moves, syntax errors, and changes outside functions visible at file 
     ["broken.js", "Syntax errors in the after revision."],
     ["bytes.py", "Binary or non-UTF-8 content."],
     ["invalid.json", "Syntax errors in the after revision."],
+    ["invalid.toml", "Syntax errors in the after revision."],
     ["new.py", "Moved without content changes."],
-    ["notes.md", "Parsed successfully; this grammar has no function tracking."],
+    ["notes.md", undefined],
     ["settings.js", "No named function changes detected."],
   ]);
   assert.ok(files.every(({ functions }) => functions.length === 0));
   assert.equal(files.find(({ after }) => after.path === "bytes.py").diff, undefined);
+  assert.match(renderHtmlOverview(files), /<strong><code>bytes\.py<\/code><\/strong>/);
   assert.match(files.find(({ after }) => after.path === "invalid.json").diff.text, /^\+\{"valid":false,\}$/m);
   assert.match(files.find(({ after }) => after.path === "notes.md").diff.text, /^\+# Updated docs$/m);
+  assert.deepEqual(files.find(({ after }) => after.path === "notes.md").markdownSections.map(({ name, kind }) => [name, kind]),
+    [["Updated docs", "Added"]]);
   assert.match(renderOverview(await findChanges(base, base, root)), /No files changed/);
 
   const repositoryUrl = "https://git.example.invalid/example/project";
@@ -322,22 +512,23 @@ test("writes a directory and function tree with safe labels and pinned source li
   const encodedPath = "src/work/Review%20%5Blinks%5D%20%7C%20%3Ctest%3E.js";
   assert.match(summary, /\*\*4 files changed\*\*.*\*\*\+1 ~1 −1\*\*/);
   assert.match(summary, /### Changed files\n\n<ul>\n<li><details open>\n<summary><strong>📁 <code>src\/<\/code><\/strong><\/summary>\n<ul>\n<li><details open>\n<summary><strong>📁 <code>work\/<\/code>/);
-  assert.match(summary, /<strong><code>Review [^\n]*<\/code><\/strong> <small><a [^\n]+>↗<\/a><\/small>\n<details><summary><small>Diff<\/small><\/summary>/);
+  assert.match(summary, /<li><details open class="file">\n<summary><code><span [^\n]+<strong><code>Review [^\n]*<\/code><\/strong> <small><a [^\n]+>↗<\/a><\/small> <small><code>\+1 −1<\/code> <span role="img" aria-label="1 line added, 1 removed">🟩🟥⬜⬜⬜<\/span><\/small><\/summary>\n<details><summary><small>Diff<\/small><\/summary>/);
   assert.match(summary, /<ul>\n<li>.*aria-label="Modified"[^>]*>~<\/span><\/code> <code>Worker\./);
   assert.match(summary, /aria-label="Added"[^>]*>\+<\/span><\/code> <strong><code>new\.js<\/code><\/strong>/);
   assert.match(summary, /aria-label="Removed"[^>]*>−<\/span><\/code> <strong><code>old\.js<\/code><\/strong>/);
-  assert.match(summary, /<code>fresh<\/code> <small><a [^>]+title="After L1">L1<\/a><\/small>/);
-  assert.match(summary, /<code>gone<\/code> <small><a [^>]+title="Before L1">L1<\/a><\/small>/);
-  assert.match(summary, /<\/details>\n<\/li>\n<li>[^\n]*<code>notes\.md<\/code><\/strong>[^\n]*Parsed successfully; this grammar has no function tracking\.<\/small>\n<details>/);
+  assert.match(summary, /<strong><code>new\.js<\/code><\/strong>/);
+  assert.match(summary, /<strong><code>old\.js<\/code><\/strong>/);
+  assert.match(summary, /Markdown sections: \*\*\+1 ~0 −0\*\*/);
+  assert.match(summary, /<code>Notes<\/code>/);
   assert.match(summary, /\+# Notes&#10;\+&#10;\+&#60;\/pre&#62;&#60;img src=x&#62;/);
   assert.doesNotMatch(summary.replace(/<pre>.*?<\/pre>/g, ""), /\[click\]|<tag>|<test>|<a [^>]+><code>/);
   assert.doesNotMatch(summary, /<img|<dialog|<script/);
-  assert.ok(summary.includes(`href="${repositoryUrl}/blob/${base}/${encodedPath}#L1" aria-label="Before L1"`));
-  assert.ok(summary.includes(`href="${repositoryUrl}/blob/${head}/${encodedPath}#L1" aria-label="After L1"`));
+  assert.ok(summary.includes(`href="${repositoryUrl}/blob/${head}/${encodedPath}" aria-label="View file source"`));
+  assert.doesNotMatch(summary, /title="(?:Before|After) L\d+"/);
   assert.ok(summary.endsWith(`</ul>\n\n<small><a href="${repositoryUrl}/pull/42/files">Open the PR diff</a></small>\n`));
 });
 
-test("opens a popup for the file or just the hunks touching a function", async (t) => {
+test("uses file and function names to open their diffs", async (t) => {
   const { root, write, commit } = repository(t);
   const source = (first, second) => `function first() {
   return "${first}";
@@ -348,14 +539,25 @@ function second() {
 }
 `;
   write("src/module.js", source("old-first", "old-second"));
+  const nested = (outer, inner) => `function outer() {
+  const label = "${outer}";
+  function inner() {
+    return "${inner}";
+  }
+  return inner;
+}
+`;
+  write("src/nested.js", nested("old-outer", "old-inner"));
   const base = commit();
   write("src/module.js", source("new-first", "new-second"));
+  write("src/nested.js", nested("new-outer", "new-inner"));
   write("large.txt", "one added line\n".repeat(200));
   const head = commit();
 
   const files = await findChanges(base, head, root);
   const file = files.find(({ after }) => after.path === "src/module.js");
   assert.match(file.diff.text, /new-first[\s\S]+new-second/);
+  assert.deepEqual([file.diff.added, file.diff.removed], [2, 2]);
   const [first, second] = file.functions;
   assert.match(first.diff.text, /old-first[\s\S]+new-first/);
   assert.doesNotMatch(first.diff.text, /old-second|new-second/);
@@ -364,14 +566,42 @@ function second() {
   const shortened = files.find(({ after }) => after.path === "large.txt").diff;
   assert.equal(shortened.truncated, true);
   assert.equal(shortened.text.split("\n").length, 160);
+  assert.deepEqual([shortened.added, shortened.removed], [200, 0]);
+
+  // Lines in a nested function count for it, not for its enclosing function.
+  const scopes = files.find(({ after }) => after.path === "src/nested.js").functions;
+  const stats = Object.fromEntries(scopes.map(({ name, diff }) => [name, [diff.added, diff.removed, diff.focus]]));
+  assert.deepEqual(stats, { outer: [1, 1, [2, 3]], "outer.inner": [1, 1, [5, 6]] });
 
   const preview = renderHtmlOverview(files);
-  const firstPopup = /popovertarget="(diff-\d+)" aria-label="Diff: src\/module\.js · first">Diff<\/button><dialog popover id="\1"[^>]*>(.*?)<\/dialog>/.exec(preview);
+  const firstPopup = /popovertarget="(diff-\d+)" aria-label="Diff: src\/module\.js · first"><code>first<\/code><\/button>[^\n]*?<dialog popover id="\1"[^>]* aria-label="src\/module\.js · first">(.*?)<\/dialog>/.exec(preview);
   assert.ok(firstPopup);
-  assert.match(firstPopup[2], /class="diff-line removed">-.*old-first/);
-  assert.match(firstPopup[2], /class="diff-line added">\+.*new-first/);
+  assert.doesNotMatch(firstPopup[2], /<header\b|<h[1-6]\b/);
+  assert.match(firstPopup[2], /popovertargetaction="hide" autofocus>Close<\/button>/);
+  assert.match(firstPopup[2], /class="diff-line removed focus">-.*old-first/);
+  assert.match(firstPopup[2], /class="diff-line added focus">\+.*new-first/);
   assert.doesNotMatch(firstPopup[2], /new-second/);
   assert.match(preview, /Preview shortened/);
+  assert.match(preview, /<code><span class="scope">outer\.<\/span>inner<\/code>/);
+  // Files with entries collapse; their popup must sit outside <summary> and outside the collapsible content.
+  assert.match(preview, /<fieldset class="type-filter" hidden><legend>File types<\/legend><label><input type="checkbox" value="JavaScript"><span class="file-icon" [^>]*>JS<\/span> JavaScript <small>2<\/small><\/label><label><input type="checkbox" value="Text">/);
+  assert.match(preview, /<li data-type="Text">[^\n]*<span class="file-icon" style="--icon: #6e7781; --icon-text: #fff" title="Text" aria-hidden="true">TXT<\/span> <strong><button [^>]*popovertarget="(diff-\d+)"[^>]*><code>large\.txt<\/code><\/button><\/strong>[^\n]*?<dialog popover id="\1"/);
+  assert.match(preview, /<li data-type="JavaScript"><details open class="file">\n<summary>[^\n]*>JS<\/span> <strong><button [^>]*popovertarget="(diff-\d+)"[^>]*><code>module\.js<\/code><\/button><\/strong>[^\n]*<\/summary>\n<ul>\n[\s\S]*?<\/ul>\n<\/details><dialog popover id="\1"/);
+  assert.match(preview, /<code>large\.txt<\/code><\/button><\/strong> <span class="diffstat" title="200 lines added, 0 removed"><span class="stat-added">\+200<\/span><span class="stat-removed">−0<\/span><span class="stat-bar" aria-hidden="true">(<i class="added"><\/i>){5}<\/span><\/span>/);
+  assert.match(preview, /<code>first<\/code><\/button> <span class="diffstat" title="1 line added, 1 removed">.*?(<i class="added"><\/i>)(<i class="removed"><\/i>)(<i class="neutral"><\/i>){3}<\/span><\/span>/);
+  assert.doesNotMatch(preview, />Diff<\/button>/);
+});
+
+const extension = fileURLToPath(new URL("./gh-pr-change-overview", import.meta.url));
+
+test("prints GitHub CLI usage without a pull request", () => {
+  const usage = /gh pr-change-overview <pull-request-url> \[output\.html\]/;
+  const help = spawnSync(extension, ["--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.error?.message ?? help.stderr);
+  assert.match(help.stdout, usage);
+  const missing = spawnSync(extension, [], { encoding: "utf8" });
+  assert.equal(missing.status, 1, missing.error?.message);
+  assert.match(missing.stderr, usage);
 });
 
 test("writes standalone HTML for a PR URL using the reported commits", (t) => {
@@ -402,7 +632,8 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   git("config", "--file", config, `url.${pathToFileURL(root).href}.insteadOf`, `${repositoryUrl}.git`);
 
   const runner = fileURLToPath(new URL("./preview.mjs", import.meta.url));
-  const args = [runner, `${repositoryUrl}/pull/42/files?diff=split#diff-example`];
+  const prUrl = `${repositoryUrl}/pull/42/files?diff=split#diff-example`;
+  const args = [runner, prUrl];
   const options = {
     cwd: reports,
     encoding: "utf8",
@@ -420,13 +651,32 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   const html = readFileSync(output, "utf8");
   assert.match(html, /^<!doctype html>/);
   assert.match(html, /<h1>Team\/Project#42 — Preview &#60;script&#62; &#38; \{\{REPORT\}\}<\/h1>/);
-  assert.match(html, /<dialog popover[^>]+class="diff-popup"/);
+  assert.match(html, /<dialog popover[^>]+class="diff-popup diff-view"/);
   assert.match(html, /class="diff-line added">\+function run\(\) \{ return 2;/);
-  assert.doesNotMatch(html, /return 3;|<script>/);
-  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/src/file.js#L1`));
+  assert.doesNotMatch(html, /return 3;/);
+  const [, scriptHash] = /script-src 'sha256-([^']+)'/.exec(html);
+  const [, script] = /<script>([\s\S]*?)<\/script>/.exec(html);
+  assert.equal(scriptHash, createHash("sha256").update(script).digest("base64"));
+  assert.equal(html.split("<script").length, 2);
+  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/src/file.js"`));
   assert.ok(html.includes(`${repositoryUrl}/pull/42/files`));
   assert.equal(git("rev-parse", "HEAD"), later);
   assert.deepEqual(readdirSync(temp), []);
+
+  const extensionOutput = join(reports, "custom #report.html");
+  writeFileSync(extensionOutput, "Previous report", { mode: 0o644 });
+  assert.equal(execFileSync(extension, [prUrl, "custom #report.html"], options).trim(), extensionOutput);
+  assert.equal(readFileSync(extensionOutput, "utf8"), html);
+  assert.equal(statSync(extensionOutput).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(temp), []);
+
+  const linkedOutput = join(reports, "linked-output.html");
+  const linkedReport = join(reports, "linked.html");
+  writeFileSync(linkedReport, "Do not replace");
+  symlinkSync(linkedReport, linkedOutput);
+  assert.equal(execFileSync(extension, [prUrl, "linked-output.html"], options).trim(), linkedOutput);
+  assert.equal(readFileSync(linkedOutput, "utf8"), html);
+  assert.equal(readFileSync(linkedReport, "utf8"), "Do not replace");
 
   const duplicate = spawnSync(process.execPath, args, options);
   assert.equal(duplicate.status, 1);

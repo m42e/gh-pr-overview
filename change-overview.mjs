@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { diffPreview, entryHunks, parseHunks } from "./diffs.mjs";
+import { fileType } from "./file-types.mjs";
 import { compareEntries, createEntryParser } from "./functions.mjs";
 import { grammarForPath, isConfigGrammar } from "./grammar-catalog.mjs";
 
@@ -38,9 +39,32 @@ function changedFiles(base, head, cwd) {
   return files;
 }
 
+// Attribute each changed line to the innermost entries containing it, so nested edits don't count for the parent.
+function lineOwners(hunks, entries) {
+  const owners = new Map();
+  for (const hunk of hunks) {
+    for (const change of hunk.changes) {
+      if (!change) continue;
+      const [side, line] = change;
+      let smallest = Infinity;
+      let matches = [];
+      for (const entry of entries) {
+        for (const [first, last] of entry[`${side}Ranges`]) {
+          if (line < first || line > last || last - first > smallest) continue;
+          if (last - first < smallest) matches = [];
+          smallest = last - first;
+          if (!matches.includes(entry)) matches.push(entry);
+        }
+      }
+      if (matches.length) owners.set(change, matches);
+    }
+  }
+  return owners;
+}
+
 async function analyzeFile(file, parser, cwd, base, head) {
   const versions = [file.before, file.after];
-  const fileOnly = (note, diff) => ({ ...file, functions: [], configEntries: [], note, diff });
+  const fileOnly = (note, diff) => ({ ...file, functions: [], configEntries: [], markdownSections: [], note, diff });
   if (file.before?.blob === file.after?.blob) {
     return fileOnly(file.kind === "Renamed" ? "Moved without content changes." : "Only file metadata changed.");
   }
@@ -86,18 +110,32 @@ async function analyzeFile(file, parser, cwd, base, head) {
     snapshots.push(parsed.entries);
   }
   if (!tracksEntries) return fileOnly("Parsed successfully; this grammar has no function tracking.", diff);
-  const config = grammars.map(isConfigGrammar);
-  const changes = (isConfig) => compareEntries(...snapshots.map((snapshot, index) => config[index] === isConfig ? snapshot : empty))
-    .map(({ beforeRanges, afterRanges, ...entry }) => ({
-      ...entry,
-      diff: diffPreview(entryHunks(hunks, beforeRanges, afterRanges)),
-    }));
-  const functions = changes(false);
-  const configEntries = changes(true);
-  if (!functions.length && !configEntries.length) {
-    return fileOnly(config.includes(true) ? "No configuration entry changes detected." : "No named function changes detected.", diff);
+  const categories = grammars.map((grammar) => grammar === "markdown" ? "markdown" : isConfigGrammar(grammar) ? "config" : "functions");
+  const changes = (category) => {
+    const entries = compareEntries(...snapshots.map((snapshot, index) => categories[index] === category ? snapshot : empty));
+    const owners = lineOwners(hunks, entries);
+    const claimed = new Set([...owners.values()].flat());
+    return entries.map((entry) => {
+      const { beforeRanges, afterRanges, ...rest } = entry;
+      const ranges = { before: beforeRanges, after: afterRanges };
+      const contains = ([side, line]) => ranges[side].some(([first, last]) => first <= line && line <= last);
+      // Fall back to the whole definition when a line shared with a nested entry was its only change.
+      const owns = claimed.has(entry)
+        ? (change) => owners.get(change)?.includes(entry)
+        : contains;
+      const highlights = category === "config" ? contains : owns;
+      return { ...rest, diff: diffPreview(entryHunks(hunks, beforeRanges, afterRanges), owns, highlights) };
+    });
+  };
+  const functions = changes("functions");
+  const configEntries = changes("config");
+  const markdownSections = changes("markdown");
+  if (!functions.length && !configEntries.length && !markdownSections.length) {
+    const note = categories.includes("markdown") ? "No Markdown section changes detected."
+      : categories.includes("config") ? "No configuration entry changes detected." : "No named function changes detected.";
+    return fileOnly(note, diff);
   }
-  return { ...file, functions, configEntries, diff };
+  return { ...file, functions, configEntries, markdownSections, diff };
 }
 
 export async function findChanges(base, head, cwd = process.cwd()) {
@@ -118,7 +156,8 @@ export async function findChanges(base, head, cwd = process.cwd()) {
 
 const entity = (character) => `&#${character.charCodeAt(0)};`;
 export const escapeHtml = (text) => text.replace(/[&<>"']/g, entity);
-const code = (text) => `<code>${text.replace(/[&<>"'|\\\r\n`*_~[\]!$:@#]/g, entity).replace(/\bwww\./gi, (prefix) => `${prefix.slice(0, -1)}&#46;`)}</code>`;
+const codeText = (text) => text.replace(/[&<>"'|\\\r\n`*_~[\]!$:@#]/g, entity).replace(/\bwww\./gi, (prefix) => `${prefix.slice(0, -1)}&#46;`);
+const code = (text) => `<code>${codeText(text)}</code>`;
 const secondary = (text) => `<small>${text}</small>`;
 const changeSymbol = (kind) => {
   const label = escapeHtml(kind);
@@ -136,51 +175,137 @@ function sourceLink(repositoryUrl, version, label, { line, title }) {
   return link(`${repositoryUrl}/blob/${version.revision}/${path}${line ? `#L${line}` : ""}`, label, title);
 }
 
-function fileLabel({ before, after }, name, repositoryUrl) {
+function fileLabel({ before, after }, name, repositoryUrl, diff) {
   const renamed = before && after && before.path !== after.path;
   const source = (version, title) => repositoryUrl ? sourceLink(repositoryUrl, version, "↗", { title }) : "";
   const metadata = [source(after ?? before, renamed ? "View source after rename" : "View file source")];
   if (renamed) metadata.push(`from ${code(before.path)} ${source(before, "View source before rename")}`.trimEnd());
   const details = metadata.filter(Boolean).join(" &middot; ");
-  return `<strong>${code(name)}</strong>${details ? ` ${secondary(details)}` : ""}`;
+  return `<strong>${diffName(code(name), diff)}</strong>${details ? ` ${secondary(details)}` : ""}`;
 }
 
-function renderDiff({ text, truncated }, title, id) {
+const statBlocks = 5;
+
+// A GitHub-style five-block bar; changes too small to fill it leave neutral blocks.
+function diffStat(diff, html) {
+  if (!diff) return "";
+  const { added, removed } = diff;
+  const total = added + removed;
+  let plus = added;
+  let minus = removed;
+  if (total > statBlocks) {
+    plus = Math.min(Math.max(Math.round((added / total) * statBlocks), added ? 1 : 0), statBlocks - (removed ? 1 : 0));
+    minus = statBlocks - plus;
+  }
+  const blocks = [["added", plus], ["removed", minus], ["neutral", statBlocks - plus - minus]];
+  const description = `${added} ${added === 1 ? "line" : "lines"} added, ${removed} removed`;
+  if (!html) {
+    const symbols = { added: "🟩", removed: "🟥", neutral: "⬜" };
+    const bar = blocks.map(([kind, count]) => symbols[kind].repeat(count)).join("");
+    return ` ${secondary(`<code>+${added} −${removed}</code> <span role="img" aria-label="${description}">${bar}</span>`)}`;
+  }
+  const bar = blocks.map(([kind, count]) => `<i class="${kind}"></i>`.repeat(count)).join("");
+  return ` <span class="diffstat" title="${description}"><span class="stat-added">+${added}</span>` +
+    `<span class="stat-removed">−${removed}</span><span class="stat-bar" aria-hidden="true">${bar}</span></span>`;
+}
+
+// The trigger may sit in a file's <summary>; the body must not, or clicks in it would toggle the file.
+function renderDiff({ text, truncated, focus = [] }, title, id) {
   const note = truncated ? `<p>${secondary("Preview shortened. Open the full PR diff for the rest.")}</p>` : "";
   const escapePatch = (value) => escapeHtml(value).replace(/[\r\n]/g, entity);
   if (!id) {
-    return `\n<details><summary>${secondary("Diff")}</summary><pre><code>${escapePatch(text)}</code></pre>${note}</details>`;
+    return { body: `\n<details><summary>${secondary("Diff")}</summary><pre><code>${escapePatch(text)}</code></pre>${note}</details>` };
   }
-  const lines = text.split("\n").map((line) => {
+  const focused = new Set(focus);
+  const lines = text.split("\n").map((line, index) => {
     const kind = line.startsWith("+") ? " added" : line.startsWith("-") ? " removed" : line.startsWith("@@ ") ? " hunk" : "";
-    return `<span class="diff-line${kind}">${escapePatch(line)}</span>`;
+    return `<span class="diff-line${kind}${focused.has(index) ? " focus" : ""}">${escapePatch(line)}</span>`;
   }).join("");
-  return ` <button type="button" class="diff-trigger" popovertarget="${id}" aria-label="Diff: ${escapePatch(title)}">Diff</button>` +
-    `<dialog popover id="${id}" class="diff-popup" aria-labelledby="${id}-title">` +
-    `<header><h2 id="${id}-title">${code(title)}</h2><button type="button" popovertarget="${id}" popovertargetaction="hide" autofocus>Close</button></header>` +
-    `<pre tabindex="0" aria-label="Unified diff"><code>${lines}</code></pre>${note}</dialog>`;
+  const label = escapePatch(title);
+  return {
+    id,
+    title: label,
+    body: `<dialog popover id="${id}" class="diff-popup diff-view" aria-label="${label}">` +
+      `<pre tabindex="0" aria-label="Unified diff"><code>${lines}</code></pre>${note}` +
+      `<footer><button type="button" popovertarget="${id}" popovertargetaction="hide" autofocus>Close</button></footer></dialog>`,
+  };
 }
 
-const noDiff = () => "";
+const noDiff = () => ({ body: "" });
 
-function renderFile(file, name, repositoryUrl, showDiff) {
+const diffName = (label, { id, title }) => id
+  ? `<button type="button" class="diff-trigger" popovertarget="${id}" aria-label="Diff: ${title}">${label}</button>`
+  : label;
+
+// Where the enclosing scopes of a qualified name end; separators inside brackets, such as computed keys, don't count.
+function scopeEnd(name, separators) {
+  let end = 0;
+  let depth = 0;
+  for (let index = 0; index < name.length; index++) {
+    if (depth === 0) {
+      if (name[index] === "[" && index > 0 && separators.includes("[")) end = index;
+      const separator = separators.find((candidate) => candidate !== "[" && name.startsWith(candidate, index));
+      if (separator) {
+        end = index + separator.length;
+        index += separator.length - 1;
+        continue;
+      }
+    }
+    if ("([{".includes(name[index])) depth++;
+    else if (")]}".includes(name[index])) depth = Math.max(0, depth - 1);
+  }
+  return end < name.length ? end : 0;
+}
+
+// Headings may contain dots or brackets, so only the outline separator splits section names.
+function sectionScopeEnd(name) {
+  const index = name.lastIndexOf(" › ");
+  return index < 0 ? 0 : index + " › ".length;
+}
+
+const fileIcon = ({ name, label, color, textColor }) =>
+  `<span class="file-icon" style="--icon: ${color}; --icon-text: ${textColor}" title="${escapeHtml(name)}" aria-hidden="true">${escapeHtml(label)}</span> `;
+
+function typeFilter(files) {
+  const counts = new Map();
+  for (const file of files) {
+    const type = fileType((file.after ?? file.before).path);
+    counts.set(type.name, { type, count: (counts.get(type.name)?.count ?? 0) + 1 });
+  }
+  if (counts.size < 2) return "";
+  const options = [...counts.values()]
+    .sort((a, b) => b.count - a.count || a.type.name.localeCompare(b.type.name))
+    .map(({ type, count }) => `<label><input type="checkbox" value="${escapeHtml(type.name)}">` +
+      `${fileIcon(type)}${escapeHtml(type.name)} <small>${count}</small></label>`);
+  // The template's script reveals the filter; without it the controls would do nothing.
+  return `<fieldset class="type-filter" hidden><legend>File types</legend>${options.join("")}<small role="status"></small></fieldset>\n`;
+}
+
+function renderFile(file, name, repositoryUrl, showDiff, html) {
   const path = (file.after ?? file.before).path;
   const diff = showDiff(file.diff, path);
-  const label = `${changeSymbol(file.kind)} ${fileLabel(file, name, repositoryUrl)}`;
-  const entries = [...file.functions, ...(file.configEntries ?? [])];
-  if (!entries.length) return `<li>${label} ${secondary(`&middot; ${escapeHtml(file.note)}`)}${diff}</li>\n`;
-  const location = (version, line, side) => line && sourceLink(repositoryUrl, version, `L${line}`, { line, title: `${side} L${line}` });
-  const rows = entries.map(({ kind, name, before, after, diff }) => {
-    const locations = [
-      location(file.before, before, "Before"),
-      location(file.after, after, "After"),
-    ].filter(Boolean).join(" &rarr; ");
-    return `<li>${changeSymbol(kind)} ${code(name)} ${secondary(locations)}${showDiff(diff, `${path} · ${name}`)}</li>\n`;
+  const type = html && fileType(path);
+  const label = `${changeSymbol(file.kind)} ${html ? fileIcon(type) : ""}${fileLabel(file, name, repositoryUrl, diff)}${diffStat(file.diff, html)}`;
+  const entries = [
+    ...file.functions.map((entry) => ({ ...entry, scopeEnd: scopeEnd(entry.name, [".", "::"]) })),
+    ...(file.configEntries ?? []).map((entry) => ({ ...entry, scopeEnd: scopeEnd(entry.name, [".", "["]) })),
+    ...(file.markdownSections ?? []).map((entry) => ({ ...entry, scopeEnd: sectionScopeEnd(entry.name) })),
+  ];
+  const item = html ? `<li data-type="${escapeHtml(type.name)}">` : "<li>";
+  if (!entries.length) return `${item}${label} ${secondary(`&middot; ${escapeHtml(file.note)}`)}${diff.body}</li>\n`;
+  const rows = entries.map(({ kind, name, scopeEnd, diff }) => {
+    const preview = showDiff(diff, `${path} · ${name}`);
+    const label = html && scopeEnd
+      ? `<code><span class="scope">${codeText(name.slice(0, scopeEnd))}</span>${codeText(name.slice(scopeEnd))}</code>`
+      : code(name);
+    return `<li>${changeSymbol(kind)} ${diffName(label, preview)}${diffStat(diff, html)}${preview.body}</li>\n`;
   });
-  return `<li>${label}${diff}\n<ul>\n${rows.join("")}</ul>\n</li>\n`;
+  // A popup inside a collapsed file could not open, so it follows the file's <details>.
+  const [inside, after] = html ? ["", diff.body] : [diff.body, ""];
+  return `${item}<details open class="file">\n<summary>${label}</summary>${inside}\n<ul>\n${rows.join("")}</ul>\n</details>${after}\n</li>\n`;
 }
 
-function renderTree(files, repositoryUrl, remaining, showDiff = noDiff) {
+function renderTree(files, repositoryUrl, remaining, showDiff = noDiff, asHtml = false) {
   const directory = () => ({ folders: new Map(), files: [] });
   const root = directory();
   for (const file of files) {
@@ -204,11 +329,11 @@ function renderTree(files, repositoryUrl, remaining, showDiff = noDiff) {
     remaining -= wrapperSize;
     const entries = [];
     for (const [name, child] of node.folders) {
-      const html = branch(child, `<li><details open>\n<summary><strong>📁 ${code(`${name}/`)}</strong></summary>\n<ul>\n`, "</ul>\n</details>\n</li>\n");
+      const html = branch(child, `<li${asHtml ? ' class="folder"' : ""}><details open>\n<summary><strong>📁 ${code(`${name}/`)}</strong></summary>\n<ul>\n`, "</ul>\n</details>\n</li>\n");
       if (html) entries.push(html);
     }
     for (const { file, name } of node.files) {
-      const html = renderFile(file, name, repositoryUrl, showDiff);
+      const html = renderFile(file, name, repositoryUrl, showDiff, asHtml);
       const size = Buffer.byteLength(html);
       if (size > remaining) {
         omitted = true;
@@ -230,13 +355,16 @@ const emptyOverview = "No files changed relative to the PR merge base.";
 function overviewCounts(files, bold) {
   const functions = { Added: 0, Modified: 0, Removed: 0 };
   const configs = { Added: 0, Modified: 0, Removed: 0 };
+  const sections = { Added: 0, Modified: 0, Removed: 0 };
   for (const file of files) {
     for (const fn of file.functions) functions[fn.kind]++;
     for (const config of file.configEntries ?? []) configs[config.kind]++;
+    for (const section of file.markdownSections ?? []) sections[section.kind]++;
   }
   const counts = ({ Added, Modified, Removed }) => bold(`+${Added} ~${Modified} −${Removed}`);
   const configSummary = configs.Added || configs.Modified || configs.Removed ? ` &middot; Config entries: ${counts(configs)}` : "";
-  return `${bold(`${files.length} ${files.length === 1 ? "file" : "files"} changed`)} &middot; Named functions: ${counts(functions)}${configSummary}.`;
+  const sectionSummary = sections.Added || sections.Modified || sections.Removed ? ` &middot; Markdown sections: ${counts(sections)}` : "";
+  return `${bold(`${files.length} ${files.length === 1 ? "file" : "files"} changed`)} &middot; Named functions: ${counts(functions)}${configSummary}${sectionSummary}.`;
 }
 
 function prDiffLink(repositoryUrl, prNumber) {
@@ -262,12 +390,12 @@ export function renderOverview(files, { repositoryUrl, prNumber } = {}) {
   let patchBudget = available - Buffer.byteLength(html);
   let diffsOmitted = false;
   const withDiffs = renderTree(files, repositoryUrl, available, (diff, title) => {
-    if (!diff) return "";
+    if (!diff) return noDiff();
     const preview = renderDiff(diff, title);
-    const size = Buffer.byteLength(preview);
+    const size = Buffer.byteLength(preview.body);
     if (size > patchBudget) {
       diffsOmitted = true;
-      return "";
+      return noDiff();
     }
     patchBudget -= size;
     return preview;
@@ -275,16 +403,16 @@ export function renderOverview(files, { repositoryUrl, prNumber } = {}) {
   return header + heading + withDiffs.html + footer + (diffsOmitted ? diffLimitNotice : "");
 }
 
+// The preview page's <h1> already names the PR, so the report adds no headings of its own.
 export function renderHtmlOverview(files, { repositoryUrl, prNumber } = {}) {
-  const title = "<h2>PR change overview</h2>\n";
-  if (!files.length) return `${title}<p>${emptyOverview}</p>\n`;
+  if (!files.length) return `<p>${emptyOverview}</p>\n`;
   const summary = `<p>${overviewCounts(files, (label) => `<strong>${label}</strong>`)}</p>\n`;
   let id = 0;
   const { html } = renderTree(files, repositoryUrl, Infinity, (diff, name) =>
-    diff ? renderDiff(diff, name, `diff-${++id}`) : "",
+    diff ? renderDiff(diff, name, `diff-${++id}`) : noDiff(), true,
   );
   const prLink = prDiffLink(repositoryUrl, prNumber);
-  return `${title}${summary}<h3>Changed files</h3>\n${html}${prLink ? `<p>${prLink}</p>\n` : ""}`;
+  return `${summary}${typeFilter(files)}${html}${prLink ? `<p>${prLink}</p>\n` : ""}`;
 }
 
 async function main() {

@@ -1,6 +1,7 @@
 import treeSitter from "@vscode/tree-sitter-wasm";
 import { collectConfigEntries } from "./config-entries.mjs";
 import { grammarAsset, hasDedicatedFunctions, isConfigGrammar, tagQuerySource } from "./grammar-catalog.mjs";
+import { collectMarkdownSections } from "./markdown-sections.mjs";
 
 const { Language, Parser, Query } = treeSitter;
 const languages = new Map();
@@ -248,12 +249,15 @@ export async function createEntryParser() {
       }
       const language = await languages.get(grammar);
       parser.setLanguage(language);
-      const tree = parser.parse(source);
+      // The Markdown grammar expects a line ending even after the last heading.
+      const input = grammar === "markdown" && !source.endsWith("\n") ? `${source}\n` : source;
+      const tree = parser.parse(input);
       if (!tree) throw new Error(`Tree-sitter did not return a ${grammar} syntax tree.`);
       try {
         const { rootNode } = tree;
         if (rootNode.hasError) return null;
         if (isConfigGrammar(grammar)) return { entries: collectConfigEntries(rootNode, grammar), tracksEntries: true };
+        if (grammar === "markdown") return { entries: collectMarkdownSections(rootNode, source), tracksEntries: true };
         if (hasDedicatedFunctions(grammar)) return { entries: collectFunctions(rootNode, source, grammar), tracksEntries: true };
         if (!queries.has(grammar)) {
           const tags = tagQuerySource(grammar);
@@ -262,6 +266,9 @@ export async function createEntryParser() {
         const query = queries.get(grammar);
         const entries = query ? collectFunctions(rootNode, source, grammar, namedTags(query, rootNode, grammar)) : new Map();
         return { entries, tracksEntries: Boolean(query) };
+      } catch (error) {
+        if (grammar === "toml" && error instanceof SyntaxError) return null;
+        throw error;
       } finally {
         tree.delete();
       }
