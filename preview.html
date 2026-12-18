@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>{{TITLE}} | PR change overview</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f8fa; --panel: #fff; --text: #1f2328; --muted: #59636e; --line: #d1d9e0; --link: #0969da; --guide: #91a6bc; --folder: #edf3fa; --folder-root: #dfeaf7; --folder-text: #203957; --added: #dafbe1; --removed: #ffebe9; }
+@media (prefers-color-scheme: dark) { :root { --bg: #010409; --panel: #0d1117; --text: #f0f6fc; --muted: #9198a1; --line: #30363d; --link: #79b8ff; --guide: #59728f; --folder: #192636; --folder-root: #24364d; --folder-text: #e0eeff; --added: #123023; --removed: #3d2025; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: clamp(12px, 4vw, 40px); background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, sans-serif; }
+main { max-width: 940px; margin: auto; }
+header { margin-bottom: 16px; }
+.kicker { margin: 0; color: var(--muted); font-size: 13px; }
+h1 { font-size: 21px; margin: 4px 0 0; overflow-wrap: anywhere; }
+article { padding: clamp(12px, 4vw, 32px); border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+h2 { margin-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+h3 { margin: 24px 0 12px; }
+a { color: inherit; text-decoration-color: var(--guide); text-underline-offset: .15em; }
+a:hover, a:focus-visible { color: var(--link); text-decoration-color: currentColor; }
+code { font-family: ui-monospace, monospace; font-size: .91em; overflow-wrap: anywhere; }
+article small { color: var(--muted); font-size: .8em; }
+article small a { white-space: nowrap; }
+article ul { list-style: none; margin: 0; padding: 0; }
+article > ul > li { margin-bottom: .5rem; }
+article ul ul { margin: .2rem 0 .15rem .75rem; padding-left: 1.1rem; }
+article li { position: relative; padding: .18rem 0; overflow-wrap: anywhere; }
+article ul ul > li::before, article ul ul > li::after { content: ''; position: absolute; left: -1.1rem; }
+article ul ul > li::before { top: 0; bottom: 0; border-left: 1px solid var(--guide); }
+article ul ul > li::after { top: 1rem; width: .9rem; border-top: 1px solid var(--guide); }
+article ul ul > li:last-child::before { bottom: auto; height: 1rem; }
+article summary { cursor: pointer; padding: .2rem .5rem; border-radius: 5px; background: var(--folder); color: var(--folder-text); }
+article summary code { font-size: 1em; }
+article summary:hover code { text-decoration: underline; }
+article > ul > li > details > summary { padding: .38rem .65rem; background: var(--folder-root); font-size: 1.05rem; }
+article li > code:first-child { display: inline-block; min-width: 1.4em; border-radius: 4px; background: var(--bg); color: var(--muted); text-align: center; font-size: .83em; font-weight: 700; }
+article > p:last-child { margin: 1rem 0 0; }
+.diff-trigger, .diff-popup button { cursor: pointer; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: .2em .6em; font: inherit; }
+.diff-trigger { margin-left: .25em; color: var(--muted); font-size: .75em; }
+.diff-trigger:hover, .diff-popup button:hover { color: var(--text); background: var(--folder); border-color: var(--guide); }
+.diff-popup { width: min(900px, calc(100% - 1.5rem)); max-height: 85dvh; margin: auto; padding: 0; color: var(--text); background: var(--panel); border: 1px solid var(--guide); border-radius: 10px; box-shadow: 0 12px 40px #0005; }
+.diff-popup:popover-open { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.diff-popup::backdrop { background: #0006; }
+.diff-popup header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: 0; padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
+.diff-popup h2 { margin: 0; min-width: 0; padding: 0; border: 0; font-size: 1rem; }
+.diff-popup pre { margin: 0; padding: .5rem 0; overflow: auto; overscroll-behavior: contain; background: var(--bg); font-size: 14px; }
+.diff-popup pre code { display: block; width: max-content; min-width: 100%; }
+.diff-line { display: block; padding: 0 1rem; }
+.diff-line.added { background: var(--added); }
+.diff-line.removed { background: var(--removed); }
+.diff-line.hunk { color: var(--folder-text); background: var(--folder); }
+.diff-popup > p { margin: 0; padding: .5rem 1rem; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body><main>
+<header><p class="kicker">GitHub &rsaquo; Change overview &rsaquo; Local preview</p>
+<h1>{{TITLE}}</h1></header>
+<article>{{REPORT}}</article>
+</main></body>
+</html>

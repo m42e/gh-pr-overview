@@ -1,0 +1,488 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { findChanges, renderHtmlOverview, renderOverview } from "./change-overview.mjs";
+
+function repository(t) {
+  const root = mkdtempSync(join(tmpdir(), "pr-change-overview-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["--no-pager", ...args], { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "base");
+  git("config", "core.autocrlf", "false");
+  return {
+    root,
+    git,
+    write(path, source) {
+      const target = join(root, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, source);
+    },
+    commit() {
+      git("add", "-f", "-A");
+      git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+      return git("rev-parse", "HEAD");
+    },
+  };
+}
+
+test("compares the merge base and attributes changes to the most specific named function", async (t) => {
+  const { root, git, write, commit } = repository(t);
+  const source = (nested, sibling) => `// \u{1F333}
+export class Primary {
+  run() {
+    function nested() {
+      return ${nested};
+    }
+    return nested();
+  }
+}
+class Secondary { run() { return ${sibling}; } }
+`;
+  write("src/service.mjs", `${source(1, 1)}function gone() {}\nconst stable = () => 42;\n`);
+  const ancestor = commit();
+  git("switch", "-qc", "topic");
+  write("src/service.mjs", `\n${source(2, 1)}const stable = () => 42;\nconst added = ((value) => value);\n`);
+  const head = commit();
+  git("switch", "-q", "base");
+  write("src/service.mjs", `${source(1, 3)}function gone() {}\nconst stable = () => 42;\n`);
+  write("base-only.js", "function onBase() {}\n");
+  const base = commit();
+
+  const files = await findChanges(base, head, join(root, "src"));
+  assert.equal(files.length, 1);
+  const [file] = files;
+  assert.equal(file.before.revision, ancestor);
+  assert.equal(file.after.path, "src/service.mjs");
+  assert.deepEqual(file.functions.map(({ diff, ...fn }) => fn), [
+    { name: "Primary.run.nested", kind: "Modified", before: 4, after: 5 },
+    { name: "added", kind: "Added", before: undefined, after: 13 },
+    { name: "gone", kind: "Removed", before: 11, after: undefined },
+  ]);
+  assert.match(file.functions[0].diff.text, /^-      return 1;\n\+      return 2;/m);
+  assert.doesNotMatch(file.diff.text, /return 3|base-only/);
+});
+
+test("recognizes decorated methods, overloads, TSX bindings, and Bash functions across file changes", async (t) => {
+  const { root, git, write, commit } = repository(t);
+  const python = (decorator) => `class Worker:
+    @metrics.${decorator}
+    def run(self, value):
+        return value.strip()
+
+def unchanged(value):
+    return value
+`;
+  const typescript = (overload) => `namespace Work {
+  export function run(value: string): string;
+${overload}  export function run(value: unknown): unknown { return value; }
+}
+`;
+  write("src/old worker.py", python("record"));
+  write("src/work.mts", typescript(""));
+  write("src/run.sh", "run_job() { printf '%s\\n' running; }\n");
+  const base = commit();
+  git("mv", "--", "src/old worker.py", "src/new worker.py");
+  write("src/new worker.py", python("trace"));
+  write("src/work.mts", typescript("  export function run(value: number): number;\n"));
+  write("src/widget.tsx", "export const Widget = () => <button/>;\n");
+  git("rm", "--", "src/run.sh");
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  assert.deepEqual(files.map(({ kind, before, after, functions }) => [
+    kind, before?.path, after?.path, functions.map((fn) => [fn.kind, fn.name, fn.before, fn.after]),
+  ]), [
+    ["Renamed", "src/old worker.py", "src/new worker.py", [["Modified", "Worker.run", 2, 2]]],
+    ["Removed", "src/run.sh", undefined, [["Removed", "run_job", 1, undefined]]],
+    ["Added", undefined, "src/widget.tsx", [["Added", "Widget", undefined, 1]]],
+    ["Modified", "src/work.mts", "src/work.mts", [["Modified", "Work.run", 3, 3]]],
+  ]);
+
+  const renamed = files.find(({ kind }) => kind === "Renamed");
+  assert.match(renamed.functions[0].diff.text, /^-    @metrics\.record\n\+    @metrics\.trace$/m);
+});
+
+test("qualifies C++ routines and Rust trait implementations without mixing them with nearby names", async (t) => {
+  const { root, write, commit } = repository(t);
+  const cpp = (returnValue, conversion) => `namespace infra {
+struct Worker {
+  int run() const;
+  explicit operator bool() const { return ${conversion}; }
+};
+}
+int infra::Worker::run() const { return ${returnValue}; }
+`;
+  const header = (argument, pointer, resultType) => `namespace infra :: core {
+struct Worker {
+  int first(), second(${argument} value);
+  int (*callback)(${pointer});
+  ${resultType}
+    size(), count();
+};
+}
+`;
+  const rust = (attribute, nested) => `mod services {
+  trait Run { fn run(&self) -> u32; }
+  struct Worker;
+  impl Worker { fn run(&self) -> u32 { 1 } }
+  impl Run for Worker {
+    #[${attribute}]
+    fn run(&self) -> u32 { 2 }
+  }
+  fn outer() {
+    fn inner() -> u32 { ${nested} }
+  }
+}
+`;
+  write("worker.cpp", cpp(1, "true"));
+  write("worker.hpp", header("short", "float", "short"));
+  write("worker.rs", rust("inline", 3));
+  const base = commit();
+  write("worker.cpp", cpp(2, "false"));
+  write("worker.hpp", header("int", "double", "int"));
+  write("worker.rs", rust("inline(always)", 4));
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  assert.deepEqual(files.map(({ after, functions }) => [after.path,
+    functions.map(({ name, kind, before, after }) => [name, kind, before, after]),
+  ]), [
+    ["worker.cpp", [
+      ["infra::Worker::run", "Modified", 7, 7],
+      ["infra::Worker::operator bool", "Modified", 4, 4],
+    ]],
+    ["worker.hpp", [
+      ["infra::core::Worker::second", "Modified", 3, 3],
+      ["infra::core::Worker::size", "Modified", 6, 6],
+      ["infra::core::Worker::count", "Modified", 6, 6],
+    ]],
+    ["worker.rs", [
+      ["services::<Worker as Run>::run", "Modified", 6, 6],
+      ["services::outer::inner", "Modified", 10, 10],
+    ]],
+  ]);
+  assert.match(files[0].functions[0].diff.text, /^\+int infra::Worker::run\(\) const \{ return 2; \}$/m);
+  assert.match(files[1].functions[2].diff.text, /^-  short\n[\s\S]*^\+  int$/m);
+  assert.match(files[2].functions[0].diff.text, /^\+    #\[inline\(always\)\]$/m);
+});
+
+test("reports nested JSON and YAML paths separately from functions, with source lines and diffs", async (t) => {
+  const { root, write, commit } = repository(t);
+  const json = (host, enabled, extra) => `{
+  "server": {
+    "host.name": "${host}",
+    "targets": [${enabled}],
+    ${extra}
+  }
+}
+`;
+  const yaml = (key, command, port) => `jobs:
+  ${key}:
+    steps:
+      - run: |
+          echo ${command}
+---
+server: {port: ${port}}
+`;
+  write("app.json", json("local", false, '"obsolete": 1'));
+  write("build.yml", yaml("'build'", "old", 3000));
+  const base = commit();
+  write("app.json", json("remote", true, '"required": 2'));
+  write("build.yml", yaml("build", "new", 4000));
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  assert.ok(files.every(({ functions }) => functions.length === 0));
+  assert.deepEqual(files.map(({ after, configEntries }) => [after.path,
+    configEntries.map(({ name, kind, before, after }) => [name, kind, before, after]),
+  ]), [
+    ["app.json", [
+      ['server["host.name"]', "Modified", 3, 3],
+      ["server.targets[0]", "Modified", 4, 4],
+      ["server.required", "Added", undefined, 5],
+      ["server.obsolete", "Removed", 5, undefined],
+    ]],
+    ["build.yml", [
+      ["[doc 1].jobs.build.steps[0].run", "Modified", 4, 4],
+      ["[doc 2].server.port", "Modified", 7, 7],
+    ]],
+  ]);
+  assert.match(files[1].configEntries[0].diff.text, /^\+          echo new$/m);
+  const repositoryUrl = "https://git.example.invalid/example/project";
+  const html = renderHtmlOverview(files, { repositoryUrl });
+  assert.match(html, /Named functions: <strong>\+0 ~0 −0<\/strong> &middot; Config entries: <strong>\+1 ~4 −1<\/strong>/);
+  assert.match(html, /aria-label="Diff: build\.yml · \[doc 1\]\.jobs\.build\.steps\[0\]\.run"/);
+  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/build.yml#L4`));
+});
+
+test("uses bundled function tags and retains diffs for parse-only grammars", async (t) => {
+  const { root, write, commit } = repository(t);
+  const go = (returns) => `package services
+type First struct{}
+type Second struct{}
+func (r *First) Run() int { return ${returns} }
+func (r Second) Run() int { return 2 }
+`;
+  const java = (returns) => `class Worker {
+  int run() { return ${returns}; }
+}
+class Other {
+  int run() { return 2; }
+}
+`;
+  write("worker.go", go(1));
+  write("Worker.java", java(1));
+  write("Makefile", "check:\n\ttrue\n");
+  write("unknown.txt", "before\n");
+  const base = commit();
+  write("worker.go", go(3));
+  write("Worker.java", java(3));
+  write("Makefile", "check:\n\tfalse\n");
+  write("unknown.txt", "after\n");
+  const head = commit();
+  const files = new Map((await findChanges(base, head, root)).map((file) => [file.after.path, file]));
+  assert.deepEqual(files.get("worker.go").functions.map(({ name, kind }) => [name, kind]), [["First.Run", "Modified"]]);
+  const [method] = files.get("Worker.java").functions;
+  assert.equal(method.name, "Worker.run");
+  assert.match(method.diff.text, /^\+  int run\(\) \{ return 3; \}$/m);
+  assert.match(files.get("Makefile").note, /Parsed successfully/);
+  assert.match(files.get("Makefile").diff.text, /^\+\tfalse$/m);
+  assert.match(files.get("unknown.txt").note, /No structure parser/);
+});
+
+test("keeps moves, syntax errors, and changes outside functions visible at file level", async (t) => {
+  const { root, git, write, commit } = repository(t);
+  write("old.py", "def stable():\n    pass\n");
+  write("settings.js", "const version = 1;\nfunction stable() {}\n");
+  write("broken.js", "function stable() {}\n");
+  const base = commit();
+  git("mv", "--", "old.py", "new.py");
+  write("settings.js", "const version = 2;\nfunction stable() {}\n");
+  write("broken.js", "function stable( {\n");
+  write("bytes.py", Buffer.from([0x61, 0x00, 0x62]));
+  write("invalid.json", '{"valid":false,}\n');
+  write("notes.md", "# Updated docs\n");
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  assert.deepEqual(files.map(({ after, note }) => [after.path, note]), [
+    ["broken.js", "Syntax errors in the after revision."],
+    ["bytes.py", "Binary or non-UTF-8 content."],
+    ["invalid.json", "Syntax errors in the after revision."],
+    ["new.py", "Moved without content changes."],
+    ["notes.md", "Parsed successfully; this grammar has no function tracking."],
+    ["settings.js", "No named function changes detected."],
+  ]);
+  assert.ok(files.every(({ functions }) => functions.length === 0));
+  assert.equal(files.find(({ after }) => after.path === "bytes.py").diff, undefined);
+  assert.match(files.find(({ after }) => after.path === "invalid.json").diff.text, /^\+\{"valid":false,\}$/m);
+  assert.match(files.find(({ after }) => after.path === "notes.md").diff.text, /^\+# Updated docs$/m);
+  assert.match(renderOverview(await findChanges(base, base, root)), /No files changed/);
+
+  const repositoryUrl = "https://git.example.invalid/example/project";
+  const summary = renderOverview(files, { repositoryUrl });
+  assert.match(summary, /aria-label="Renamed"[^>]*>↔<\/span><\/code> <strong><code>new\.py<\/code><\/strong>/);
+  assert.ok(summary.includes(`href="${repositoryUrl}/blob/${head}/new.py" aria-label="View source after rename"`));
+  assert.ok(summary.includes(`from <code>old.py</code> <a href="${repositoryUrl}/blob/${base}/old.py" aria-label="View source before rename"`));
+});
+
+test("writes a directory and function tree with safe labels and pinned source links", (t) => {
+  const { root, write, commit } = repository(t);
+  const path = "src/work/Review [links] | <test>.js";
+  const source = (value) => `class Worker { ["[click](https://example.invalid)|<tag>"]() { return ${value}; } }\n`;
+  write(path, source(1));
+  write("src/work/old.js", "function gone() {}\n");
+  const base = commit();
+  write(path, source(2));
+  rmSync(join(root, "src/work/old.js"));
+  write("src/work/new.js", "function fresh() {}\n");
+  write("src/notes.md", "# Notes\n\n</pre><img src=x>\n");
+  const head = commit();
+  const summaryPath = join(root, "summary.md");
+  const runner = fileURLToPath(new URL("./change-overview.mjs", import.meta.url));
+  execFileSync(process.execPath, [runner], {
+    cwd: root,
+    env: {
+      ...process.env,
+      BASE_SHA: base,
+      HEAD_SHA: head,
+      PR_NUMBER: "42",
+      GITHUB_SERVER_URL: "https://git.example.invalid",
+      GITHUB_REPOSITORY: "example/project",
+      GITHUB_STEP_SUMMARY: summaryPath,
+    },
+  });
+
+  const summary = readFileSync(summaryPath, "utf8");
+  const repositoryUrl = "https://git.example.invalid/example/project";
+  const encodedPath = "src/work/Review%20%5Blinks%5D%20%7C%20%3Ctest%3E.js";
+  assert.match(summary, /\*\*4 files changed\*\*.*\*\*\+1 ~1 −1\*\*/);
+  assert.match(summary, /### Changed files\n\n<ul>\n<li><details open>\n<summary><strong>📁 <code>src\/<\/code><\/strong><\/summary>\n<ul>\n<li><details open>\n<summary><strong>📁 <code>work\/<\/code>/);
+  assert.match(summary, /<strong><code>Review [^\n]*<\/code><\/strong> <small><a [^\n]+>↗<\/a><\/small>\n<details><summary><small>Diff<\/small><\/summary>/);
+  assert.match(summary, /<ul>\n<li>.*aria-label="Modified"[^>]*>~<\/span><\/code> <code>Worker\./);
+  assert.match(summary, /aria-label="Added"[^>]*>\+<\/span><\/code> <strong><code>new\.js<\/code><\/strong>/);
+  assert.match(summary, /aria-label="Removed"[^>]*>−<\/span><\/code> <strong><code>old\.js<\/code><\/strong>/);
+  assert.match(summary, /<code>fresh<\/code> <small><a [^>]+title="After L1">L1<\/a><\/small>/);
+  assert.match(summary, /<code>gone<\/code> <small><a [^>]+title="Before L1">L1<\/a><\/small>/);
+  assert.match(summary, /<\/details>\n<\/li>\n<li>[^\n]*<code>notes\.md<\/code><\/strong>[^\n]*Parsed successfully; this grammar has no function tracking\.<\/small>\n<details>/);
+  assert.match(summary, /\+# Notes&#10;\+&#10;\+&#60;\/pre&#62;&#60;img src=x&#62;/);
+  assert.doesNotMatch(summary.replace(/<pre>.*?<\/pre>/g, ""), /\[click\]|<tag>|<test>|<a [^>]+><code>/);
+  assert.doesNotMatch(summary, /<img|<dialog|<script/);
+  assert.ok(summary.includes(`href="${repositoryUrl}/blob/${base}/${encodedPath}#L1" aria-label="Before L1"`));
+  assert.ok(summary.includes(`href="${repositoryUrl}/blob/${head}/${encodedPath}#L1" aria-label="After L1"`));
+  assert.ok(summary.endsWith(`</ul>\n\n<small><a href="${repositoryUrl}/pull/42/files">Open the PR diff</a></small>\n`));
+});
+
+test("opens a popup for the file or just the hunks touching a function", async (t) => {
+  const { root, write, commit } = repository(t);
+  const source = (first, second) => `function first() {
+  return "${first}";
+}
+${"// unchanged\n".repeat(12)}
+function second() {
+  return "${second}";
+}
+`;
+  write("src/module.js", source("old-first", "old-second"));
+  const base = commit();
+  write("src/module.js", source("new-first", "new-second"));
+  write("large.txt", "one added line\n".repeat(200));
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  const file = files.find(({ after }) => after.path === "src/module.js");
+  assert.match(file.diff.text, /new-first[\s\S]+new-second/);
+  const [first, second] = file.functions;
+  assert.match(first.diff.text, /old-first[\s\S]+new-first/);
+  assert.doesNotMatch(first.diff.text, /old-second|new-second/);
+  assert.match(second.diff.text, /old-second[\s\S]+new-second/);
+  assert.doesNotMatch(second.diff.text, /old-first|new-first/);
+  const shortened = files.find(({ after }) => after.path === "large.txt").diff;
+  assert.equal(shortened.truncated, true);
+  assert.equal(shortened.text.split("\n").length, 160);
+
+  const preview = renderHtmlOverview(files);
+  const firstPopup = /popovertarget="(diff-\d+)" aria-label="Diff: src\/module\.js · first">Diff<\/button><dialog popover id="\1"[^>]*>(.*?)<\/dialog>/.exec(preview);
+  assert.ok(firstPopup);
+  assert.match(firstPopup[2], /class="diff-line removed">-.*old-first/);
+  assert.match(firstPopup[2], /class="diff-line added">\+.*new-first/);
+  assert.doesNotMatch(firstPopup[2], /new-second/);
+  assert.match(preview, /Preview shortened/);
+});
+
+test("writes standalone HTML for a PR URL using the reported commits", (t) => {
+  const { root, git, write, commit } = repository(t);
+  write("src/file.js", "function run() { return 1; }\n");
+  const base = commit();
+  write("src/file.js", "function run() { return 2; }\n");
+  const head = commit();
+  write("src/file.js", "function run() { return 3; }\n");
+  const later = commit();
+  const title = "Preview <script> & {{REPORT}}";
+  const ghArgs = [
+    "api", "--hostname", "git.example.invalid", "repos/Team/Project/pulls/42",
+    "--jq", "{title, base: .base.sha, head: .head.sha}",
+  ];
+  const bin = join(root, "bin");
+  const temp = join(root, "temp");
+  const reports = join(root, "reports");
+  mkdirSync(bin);
+  mkdirSync(temp);
+  mkdirSync(reports);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(ghArgs))}) process.exit(1);
+console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
+`, { mode: 0o700 });
+  const config = join(root, "gitconfig");
+  const repositoryUrl = "https://git.example.invalid/Team/Project";
+  git("config", "--file", config, `url.${pathToFileURL(root).href}.insteadOf`, `${repositoryUrl}.git`);
+
+  const runner = fileURLToPath(new URL("./preview.mjs", import.meta.url));
+  const args = [runner, `${repositoryUrl}/pull/42/files?diff=split#diff-example`];
+  const options = {
+    cwd: reports,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      TMPDIR: temp,
+      GIT_CONFIG_GLOBAL: config,
+      GIT_DIR: join(root, ".git"),
+      GIT_WORK_TREE: root,
+    },
+  };
+  const output = join(reports, "team-project-pr-42.html");
+  assert.equal(execFileSync(process.execPath, args, options).trim(), output);
+  const html = readFileSync(output, "utf8");
+  assert.match(html, /^<!doctype html>/);
+  assert.match(html, /<h1>Team\/Project#42 — Preview &#60;script&#62; &#38; \{\{REPORT\}\}<\/h1>/);
+  assert.match(html, /<dialog popover[^>]+class="diff-popup"/);
+  assert.match(html, /class="diff-line added">\+function run\(\) \{ return 2;/);
+  assert.doesNotMatch(html, /return 3;|<script>/);
+  assert.ok(html.includes(`${repositoryUrl}/blob/${head}/src/file.js#L1`));
+  assert.ok(html.includes(`${repositoryUrl}/pull/42/files`));
+  assert.equal(git("rev-parse", "HEAD"), later);
+  assert.deepEqual(readdirSync(temp), []);
+
+  const duplicate = spawnSync(process.execPath, args, options);
+  assert.equal(duplicate.status, 1);
+  assert.match(duplicate.stderr, /output file already exists/);
+  assert.equal(readFileSync(output, "utf8"), html);
+  assert.deepEqual(readdirSync(temp), []);
+});
+
+test("keeps an added directory's patch separate from the deleted file it replaced", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("config", "original config\n");
+  const base = commit();
+  rmSync(join(root, "config"));
+  write("config/defaults.txt", "new defaults\n");
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  const removed = files.find(({ kind }) => kind === "Removed");
+  const added = files.find(({ kind }) => kind === "Added");
+  assert.match(removed.diff.text, /^-original config$/m);
+  assert.doesNotMatch(removed.diff.text, /new defaults/);
+  assert.match(added.diff.text, /^\+new defaults$/m);
+  assert.doesNotMatch(added.diff.text, /original config/);
+});
+
+test("keeps file entries visible when diff previews exhaust the summary budget", () => {
+  const diff = { text: `@@ -0,0 +1 @@\n+${"<".repeat(11_000)}`, truncated: false };
+  const files = Array.from({ length: 40 }, (_, index) => ({
+    kind: "Added",
+    after: { path: `docs/example-${index}.txt` },
+    note: "No structure parser for this file type.",
+    functions: [],
+    diff,
+  }));
+  const summary = renderOverview(files);
+  assert.match(summary, /<summary><small>Diff<\/small><\/summary>/);
+  assert.match(summary, /Some diff previews were omitted/);
+  assert.equal((summary.match(/<code>example-\d+\.txt<\/code>/g) ?? []).length, files.length);
+  assert.ok(Buffer.byteLength(summary) <= 1024 * 1024);
+});
+
+test("keeps the tree intact when truncating at GitHub's summary byte limit", () => {
+  const files = Array.from({ length: 3000 }, (_, i) => ({
+    kind: "Added",
+    after: { path: `docs/section-${i}/${"\u{1F333}".repeat(100)}.md` },
+    note: "No structure parser for this file type.",
+    functions: [],
+  }));
+  const summary = renderOverview(files);
+  assert.match(summary, /\*\*3000 files changed\*\*/);
+  assert.match(summary, /<code>section-0\/<\/code>/);
+  assert.match(summary, /Some entries were omitted/);
+  assert.doesNotMatch(summary, /<ul>\n<\/ul>/);
+  for (const tag of ["ul", "li"]) {
+    assert.equal(summary.split(`<${tag}>`).length, summary.split(`</${tag}>`).length);
+  }
+  assert.equal(summary.split("<details open>").length, summary.split("</details>").length);
+  assert.ok(Buffer.byteLength(summary) <= 1024 * 1024);
+});

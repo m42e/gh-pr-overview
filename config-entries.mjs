@@ -1,0 +1,77 @@
+const mappings = new Set(["object", "block_mapping", "flow_mapping", "flow_pair"]);
+const sequences = new Set(["array", "block_sequence", "flow_sequence"]);
+const yamlWrappers = new Set(["block_node", "flow_node", "block_sequence_item"]);
+const yamlAnnotations = new Set(["anchor", "tag"]);
+const children = (node) => node.namedChildren.filter((child) => child.type !== "comment");
+
+function unwrap(node) {
+  const annotations = [];
+  while (yamlWrappers.has(node?.type)) {
+    const parts = children(node);
+    for (const part of parts) if (yamlAnnotations.has(part.type)) annotations.push(part.text);
+    node = parts.find((part) => !yamlAnnotations.has(part.type));
+  }
+  return { node, annotations };
+}
+
+function mappingKey(key, grammar) {
+  if (grammar === "json") return JSON.parse(key.text);
+  const { node, annotations } = unwrap(key);
+  if (annotations.length === 0) {
+    if (node?.type === "plain_scalar" && node.namedChild(0)?.type === "string_scalar") return node.text;
+    if (node?.type === "single_quote_scalar" && !/[\r\n]/.test(node.text)) {
+      return node.text.slice(1, -1).replaceAll("''", "'");
+    }
+    if (node?.type === "double_quote_scalar" && !/[\\\r\n]/.test(node.text)) return node.text.slice(1, -1);
+  }
+  return { literal: key?.text ?? "null" };
+}
+
+function pathName(path, prefix) {
+  return path.reduce((name, part) => {
+    if (typeof part === "string" && /^[a-zA-Z_][\w-]*$/.test(part)) return name ? `${name}.${part}` : part;
+    return `${name}[${typeof part === "object" ? part.literal : JSON.stringify(part)}]`;
+  }, prefix);
+}
+
+export function collectConfigEntries(root, grammar) {
+  const entries = new Map();
+  const documents = grammar === "yaml" ? children(root).filter((node) => node.type === "document") : [root];
+  for (const [index, document] of documents.entries()) {
+    const value = children(document).find((child) => grammar === "json" || yamlWrappers.has(child.type));
+    const prefix = documents.length > 1 ? `[doc ${index + 1}]` : "";
+    const pending = [{ value, path: [] }];
+    while (pending.length) {
+      const { site, value, path } = pending.pop();
+      const { node, annotations } = unwrap(value);
+      const mapping = mappings.has(node?.type);
+      const sequence = sequences.has(node?.type);
+      if (site) {
+        const id = JSON.stringify([index, path]);
+        const record = {
+          name: pathName(path, prefix),
+          line: site.startPosition.row + 1,
+          lastLine: site.endPosition.row + (site.endPosition.column > 0 ? 1 : 0),
+          // Compare a collection's own shape; descendant edits get their own rows.
+          text: JSON.stringify([annotations, mapping ? "mapping" : sequence ? "sequence" : "scalar",
+            mapping || sequence ? null : node?.text]),
+        };
+        if (!entries.has(id)) entries.set(id, []);
+        entries.get(id).push(record);
+      }
+      if (mapping) {
+        const pairs = node.type === "flow_pair" ? [node] : children(node);
+        for (const pair of pairs.reverse()) {
+          const key = pair.childForFieldName("key") ?? (pair.type === "flow_node" ? pair : null);
+          pending.push({ site: pair, value: pair.childForFieldName("value"), path: [...path, mappingKey(key, grammar)] });
+        }
+      } else if (sequence) {
+        const items = children(node);
+        for (let position = items.length - 1; position >= 0; position--) {
+          pending.push({ site: items[position], value: items[position], path: [...path, position] });
+        }
+      }
+    }
+  }
+  return entries;
+}
