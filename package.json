@@ -1,5 +1,6 @@
 {
-  "name": "pr-change-overview",
+  "name": "gh-pr-overview",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "engines": {

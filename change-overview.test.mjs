@@ -825,10 +825,10 @@ function second() {
   assert.doesNotMatch(preview, />Diff<\/button>/);
 });
 
-const extension = fileURLToPath(new URL("./gh-pr-change-overview", import.meta.url));
+const extension = fileURLToPath(new URL("./gh-pr-overview", import.meta.url));
 
 test("prints GitHub CLI usage without a pull request", () => {
-  const usage = /gh pr-change-overview <pull-request-url> \[output\.html\]\n\s+gh pr-change-overview --local \| --staged \| --unstaged \[output\.html\]/;
+  const usage = /gh pr-overview <pull-request-url> \[output\.html\]\n\s+gh pr-overview --local \| --staged \| --unstaged \[output\.html\]/;
   const help = spawnSync(extension, ["--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.error?.message ?? help.stderr);
   assert.match(help.stdout, usage);

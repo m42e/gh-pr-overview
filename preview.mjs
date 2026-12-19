@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { invocationDirectory, localScopeHelp, localScopeOptions, localScopes, selectedLocalScope } from "./local-scopes.mjs";
 
-const usage = `Usage: gh pr-change-overview <pull-request-url> [output.html]
-       gh pr-change-overview --local | --staged | --unstaged [output.html]
+const usage = `Usage: gh pr-overview <pull-request-url> [output.html]
+       gh pr-overview --local | --staged | --unstaged [output.html]
        npm run preview -- <pull-request-url> [output.html]
        npm run preview -- --local | --staged | --unstaged [output.html]
 

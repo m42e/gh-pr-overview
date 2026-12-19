@@ -1,4 +1,4 @@
-# PR change overview
+# gh-pr-overview
 
 From the pull request's **Checks**, open the **PR change overview** workflow
 run and select **Summary** to see:
@@ -107,22 +107,22 @@ npm ci --ignore-scripts --legacy-peer-deps
 ```
 
 To install the local `gh` extension, run `gh extension install .` from a
-checkout named `gh-pr-change-overview`. On Linux, if your checkout has a
+checkout named `gh-pr-overview`. On Linux, if your checkout has a
 different name, run the following from the checkout root. It links the whole
 checkout, not the launcher file, and won't replace an existing link.
 
 ```sh
-extension="$HOME/.local/share/gh-pr-change-overview"
+extension="$HOME/.local/share/gh-pr-overview"
 mkdir -p "$HOME/.local/share" &&
   ln -sT "$(pwd -P)" "$extension" &&
   (cd "$extension" && gh extension install .)
 ```
 
-If `gh pr-change-overview --help` already works, skip installation. Keep the
+If `gh pr-overview --help` already works, skip installation. Keep the
 checkout and its symlink in place, and run the command from any directory:
 
 ```sh
-gh pr-change-overview https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER
+gh pr-overview https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER
 ```
 
 Sign in first with `gh auth login` if needed. Use
@@ -156,9 +156,9 @@ Run one of these from anywhere inside a Git working tree to review changes
 that aren't committed yet:
 
 ```sh
-gh pr-change-overview --local     # staged, unstaged, and untracked changes vs. HEAD
-gh pr-change-overview --staged    # staged changes vs. HEAD, like git diff --staged
-gh pr-change-overview --unstaged  # unstaged and untracked changes vs. the index
+gh pr-overview --local     # staged, unstaged, and untracked changes vs. HEAD
+gh pr-overview --staged    # staged changes vs. HEAD, like git diff --staged
+gh pr-overview --unstaged  # unstaged and untracked changes vs. the index
 ```
 
 Like `git status`, untracked files count as added unless Git ignores them.
@@ -187,4 +187,8 @@ the local output.
 
 For uncommitted changes, pass `--local`, `--staged`, or `--unstaged` instead of
 setting the commits, for example
-`npm --prefix path/to/change-overview-job run --silent overview -- --staged`.
+`npm --prefix path/to/gh-pr-overview run --silent overview -- --staged`.
+
+## License
+
+[MIT](./LICENSE) © 2026 Matthias Bilger.
