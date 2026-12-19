@@ -140,7 +140,8 @@ Config entry highlights include changes to nested keys and array items within
 the entry's source block. Full-file diffs are not dimmed.
 Long entries stay on one line; scroll the tree sideways if they don't fit.
 Files show a small file-type icon. When a PR touches more than one type, select
-one or more types above the tree to show only those files.
+one or more types above the tree to show only those files. Aggregate counts
+appear in the Markdown summary, not in the HTML preview.
 No local checkout of the PR is needed.
 
 To choose a different output file, pass its path after the URL. The `gh`

@@ -444,7 +444,8 @@ function reportText(scope) {
     };
 }
 
-function overviewCounts(files, plugins, bold) {
+function overviewCounts(files, plugins) {
+  const bold = (label) => `**${label}**`;
   const summary = [bold(`${files.length} ${files.length === 1 ? "file" : "files"} changed`)];
   for (const { id, label, showEmptyCount } of plugins) {
     const counts = { Added: 0, Modified: 0, Removed: 0 };
@@ -469,7 +470,7 @@ function renderMarkdown(files, plugins, { repositoryUrl, prNumber, scope } = {})
   const text = reportText(scope);
   const title = `## ${text.heading}\n\n`;
   if (!files.length) return `${title}${text.empty}\n`;
-  const header = `${title}${overviewCounts(files, plugins, (label) => `**${label}**`)}\n\n`;
+  const header = `${title}${overviewCounts(files, plugins)}\n\n`;
   const prLink = prDiffLink(repositoryUrl, prNumber);
   const footer = prLink ? `${prLink}\n` : "";
   const heading = "### Changed files\n\n";
@@ -500,13 +501,12 @@ function renderMarkdown(files, plugins, { repositoryUrl, prNumber, scope } = {})
 function renderHtml(files, plugins, { repositoryUrl, prNumber, scope } = {}) {
   const text = reportText(scope);
   if (!files.length) return `<p>${text.empty}</p>\n`;
-  const summary = `<p>${overviewCounts(files, plugins, (label) => `<strong>${label}</strong>`)}</p>\n`;
   let id = 0;
   const { html } = renderTree(files, plugins, repositoryUrl, Infinity, (diff, name) =>
     diff ? renderDiff(diff, name, `diff-${++id}`, text.shortened) : noDiff(), true,
   );
   const prLink = prDiffLink(repositoryUrl, prNumber);
-  return `${summary}${typeFilter(files)}${html}${prLink ? `<p>${prLink}</p>\n` : ""}`;
+  return `${typeFilter(files)}${html}${prLink ? `<p>${prLink}</p>\n` : ""}`;
 }
 
 export function createOverview({ plugins = [] } = {}) {

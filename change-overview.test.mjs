@@ -216,7 +216,8 @@ server: {port: ${port}}
   const repositoryUrl = "https://git.example.invalid/example/project";
   const html = renderHtmlOverview(files, { repositoryUrl });
 
-  assert.match(html, /Named functions: <strong>\+0 ~0 −0<\/strong> &middot; Config entries: <strong>\+1 ~4 −1<\/strong>/);
+  assert.match(renderOverview(files), /Named functions: \*\*\+0 ~0 −0\*\* &middot; Config entries: \*\*\+1 ~4 −1\*\*/);
+  assert.doesNotMatch(html, /<p><strong>\d+ files? changed<\/strong>/);
   assert.match(html, /aria-label="Diff: build\.yml · \[doc 1\]\.jobs\.build\.steps\[0\]\.run"/);
   assert.match(html, /<code><span class="scope">&#91;doc 1&#93;\.jobs\.build\.steps&#91;0&#93;\.<\/span>run<\/code>/);
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/build.yml"`));
@@ -325,7 +326,6 @@ test("selects a plugin by path, grammar, and Git action and presents its entries
   assert.match(markdown, /Release entries: \*\*\+0 ~1 −0\*\*/);
   assert.match(markdown, /<code>Release\.title<\/code>/);
   const html = overview.renderHtmlOverview(files);
-  assert.match(html, /Release entries: <strong>\+0 ~1 −0<\/strong>/);
   assert.match(html, /<span class="scope">Release\.<\/span>title/);
   for (const report of [markdown, html]) {
     assert.match(report, /<small><code>v2 &#60;candidate&#62; &#38; notes<\/code><\/small>/);
@@ -486,7 +486,6 @@ required = true
   assert.deepEqual(diff.focus.map((index) => diff.text.split("\n")[index]), ['-  "old-addon",', '+  "new-addon",']);
   const repositoryUrl = "https://git.example.invalid/example/project";
   const html = renderHtmlOverview([file], { repositoryUrl });
-  assert.match(html, /Config entries: <strong>\+1 ~4 −1<\/strong>/);
   assert.match(html, /aria-label="Diff: pyproject\.toml · tool\.app\.limits\.http\.retry"/);
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/pyproject.toml"`));
 });
@@ -556,7 +555,6 @@ test("tracks Markdown outline changes with section links and focused diffs", asy
 
   const repositoryUrl = "https://git.example.invalid/example/project";
   const html = renderHtmlOverview([guide, notes], { repositoryUrl });
-  assert.match(html, /Markdown sections: <strong>\+1 ~1 −1<\/strong>/);
   assert.match(html, /aria-label="Diff: guide\.markdown · Guide › Setup"/);
   assert.match(html, /<code><span class="scope">Guide › <\/span>Setup<\/code>/);
   assert.match(html, /aria-label="Diff: guide\.markdown · Guide › Obsolete"[\s\S]*aria-label="Diff: guide\.markdown · Guide › Next"/);
