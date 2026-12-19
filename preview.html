@@ -64,7 +64,7 @@ article > p:last-child { margin: 1rem 0 0; }
 .diff-line { display: block; padding: 0 1rem; }
 .diff-line.added { background: var(--added); }
 .diff-line.removed { background: var(--removed); }
-.diff-line.focus { box-shadow: inset 3px 0 var(--focus); }
+.diff-line.focus { box-shadow: inset 4px 0 var(--focus); font-weight: 600; }
 .diff-line.hunk { color: var(--folder-text); background: var(--folder); }
 .diff-view pre code:has(> .diff-line.focus) > .diff-line:not(.focus, .hunk) { opacity: .65; }
 .diff-view > p { margin: 0; padding: .5rem 1rem; border-top: 1px solid var(--line); }
@@ -89,8 +89,15 @@ const scrollToFocus = (view) => {
   const pre = view.querySelector("pre");
   const focus = pre?.querySelector(".diff-line.focus");
   if (!focus) return;
+  pre.style.removeProperty("padding-bottom");
   const offset = focus.getBoundingClientRect().top - pre.getBoundingClientRect().top + pre.scrollTop;
-  pre.scrollTop = offset - 3 * focus.offsetHeight;
+  const maxScroll = pre.scrollHeight - pre.clientHeight;
+  const clearance = Math.ceil(offset - pre.clientHeight / 2 - maxScroll);
+  // Leave enough scroll room for a change at the end to reach the middle of the view.
+  if (maxScroll > 0 && clearance > 0) {
+    pre.style.paddingBottom = `calc(${getComputedStyle(pre).paddingBottom} + ${clearance}px)`;
+  }
+  pre.scrollTo(0, offset - focus.offsetHeight);
 };
 document.addEventListener("toggle", ({ newState, target }) => {
   if (!target.classList.contains("diff-popup")) return;

@@ -48,6 +48,13 @@ export function entryHunks(hunks, before, after) {
   return hunks.filter((hunk) => overlaps(hunk.before, before) || overlaps(hunk.after, after));
 }
 
+function shortenLine(line, budget) {
+  const ellipsis = "...";
+  const prefix = Buffer.from(line).subarray(0, budget - ellipsis.length);
+  // Streaming decode drops an incomplete UTF-8 character at the cut.
+  return new TextDecoder().decode(prefix, { stream: true }) + ellipsis;
+}
+
 // `owns` limits the diffstat counts; `highlights` controls the preview's `focus` indices.
 export function diffPreview(hunks, owns, highlights = owns) {
   if (!hunks.length) return undefined;
@@ -57,20 +64,31 @@ export function diffPreview(hunks, owns, highlights = owns) {
   let removed = 0;
   let remaining = maxPreviewBytes;
   let truncated = false;
+  let full = false;
   for (const hunk of hunks) {
     for (const [index, line] of hunk.lines.entries()) {
       const change = hunk.changes[index];
       const counted = change && (!owns || owns(change));
       if (counted && change[0] === "after") added++;
       else if (counted) removed++;
-      if (truncated) continue;
-      remaining -= Buffer.byteLength(line) + 1;
-      if (remaining < 0 || lines.length === maxPreviewLines) {
+      if (full && (!highlights || focus.length)) continue;
+      const highlighted = change && highlights?.(change);
+      if (full && !highlighted) continue;
+      const size = Buffer.byteLength(line) + 1;
+      if (full || size > remaining || lines.length === maxPreviewLines) {
         truncated = true;
-        continue;
+        full = true;
+        if (!highlighted || focus.length) continue;
+        // If the entry starts outside the preview budget, start the excerpt at its first change instead.
+        lines.length = 0;
+        lines.push(hunkHeader.exec(hunk.lines[0])[0]);
+        if (index > 1) lines.push("...");
+        remaining = maxPreviewBytes - Buffer.byteLength(lines.join("\n")) - 1;
+        full = size > remaining;
       }
-      if (change && highlights?.(change)) focus.push(lines.length);
-      lines.push(line);
+      if (highlighted) focus.push(lines.length);
+      lines.push(full ? shortenLine(line, remaining - 1) : line);
+      remaining -= size;
     }
   }
   return { text: lines.join("\n"), truncated, added, removed, ...(highlights && { focus }) };

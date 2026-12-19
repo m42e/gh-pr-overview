@@ -360,6 +360,8 @@ function typeFilter(files) {
   return `<fieldset class="type-filter" hidden><legend>File types</legend>${options.join("")}<small role="status"></small></fieldset>\n`;
 }
 
+const removedFirst = (a, b) => Number(b.kind === "Removed") - Number(a.kind === "Removed");
+
 function renderFile(file, name, plugins, repositoryUrl, showDiff, html) {
   const path = (file.after ?? file.before).path;
   const diff = showDiff(file.diff, path);
@@ -368,6 +370,7 @@ function renderFile(file, name, plugins, repositoryUrl, showDiff, html) {
   const entries = plugins.flatMap(({ id, scopeEnd }) =>
     (file[id] ?? []).map((entry) => ({ ...entry, scopeEnd: scopeEnd?.(entry.name) })),
   );
+  if (html) entries.sort(removedFirst);
   const item = html ? `<li data-type="${escapeHtml(type.name)}">` : "<li>";
   if (!entries.length) return `${item}${label} ${secondary(`&middot; ${escapeHtml(file.note)}`)}${diff.body}</li>\n`;
   const rows = entries.map(({ kind, name, scopeEnd, diff }) => {
@@ -409,6 +412,7 @@ function renderTree(files, plugins, repositoryUrl, remaining, showDiff = noDiff,
       const html = branch(child, `<li${asHtml ? ' class="folder"' : ""}><details open>\n<summary><strong>📁 ${code(`${name}/`)}</strong></summary>\n<ul>\n`, "</ul>\n</details>\n</li>\n");
       if (html) entries.push(html);
     }
+    if (asHtml) node.files.sort((a, b) => removedFirst(a.file, b.file));
     for (const { file, name } of node.files) {
       const html = renderFile(file, name, plugins, repositoryUrl, showDiff, asHtml);
       const size = Buffer.byteLength(html);

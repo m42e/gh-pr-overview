@@ -133,6 +133,9 @@ directory. Click a file or tracked entry name to highlight it in the tree
 and show its patch in a popup or, on screens at least 1200 px wide, in a pane
 beside the tree. An entry diff scrolls to its first highlighted line. It marks
 the selected entry's changes with a blue edge and dims the surrounding lines.
+If a long patch would cut off that line, the preview starts at the entry's
+change instead. The tree lists removed files and entries before additions
+within the same folder or file.
 Config entry highlights include changes to nested keys and array items within
 the entry's source block. Full-file diffs are not dimmed.
 Long entries stay on one line; scroll the tree sideways if they don't fit.

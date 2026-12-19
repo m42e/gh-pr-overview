@@ -559,7 +559,42 @@ test("tracks Markdown outline changes with section links and focused diffs", asy
   assert.match(html, /Markdown sections: <strong>\+1 ~1 −1<\/strong>/);
   assert.match(html, /aria-label="Diff: guide\.markdown · Guide › Setup"/);
   assert.match(html, /<code><span class="scope">Guide › <\/span>Setup<\/code>/);
+  assert.match(html, /aria-label="Diff: guide\.markdown · Guide › Obsolete"[\s\S]*aria-label="Diff: guide\.markdown · Guide › Next"/);
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/guide.markdown"`));
+});
+
+test("keeps an entry's first highlighted line when earlier diff lines exhaust the preview", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("many-lines.md", `# Old\n${"removed line\n".repeat(180)}`);
+  write("wide-line.md", `# Old\n${"\u20ac".repeat(5000)}\n`);
+  write("wide-focus.md", `# Section\n${"\u20ac".repeat(5000)}\n`);
+  write("z-removed.txt", "old\n");
+  const base = commit();
+  write("many-lines.md", "# New\nreplacement\n");
+  write("wide-line.md", "# New\nreplacement\n");
+  write("wide-focus.md", "# Section\nreplacement\n");
+  write("a-added.txt", "new\n");
+  rmSync(join(root, "z-removed.txt"));
+  const head = commit();
+
+  const files = await findChanges(base, head, root);
+  for (const path of ["many-lines.md", "wide-line.md"]) {
+    const file = files.find(({ after }) => after?.path === path);
+    const { diff } = file.markdownSections.find(({ kind }) => kind === "Added");
+    assert.equal(diff.truncated, true);
+    const lines = diff.text.split("\n");
+    assert.ok(lines.length <= 160);
+    assert.deepEqual(diff.focus.map((index) => lines[index]), ["+# New", "+replacement"]);
+    assert.deepEqual([diff.removed, diff.added], [0, 2]);
+  }
+  const { diff } = files.find(({ after }) => after?.path === "wide-focus.md").markdownSections[0];
+  assert.equal(diff.truncated, true);
+  assert.ok(Buffer.byteLength(diff.text) <= 12 * 1024);
+  assert.match(diff.text.split("\n")[diff.focus[0]], /^-\u20ac+\.\.\.$/);
+  assert.deepEqual([diff.removed, diff.added], [1, 1]);
+  const html = renderHtmlOverview(files);
+  assert.match(html, /class="diff-line added focus">\+# New<\/span>/);
+  assert.match(html, /aria-label="Diff: z-removed\.txt"[\s\S]*aria-label="Diff: a-added\.txt"/);
 });
 
 test("distinguishes repeated Markdown headings and ignores headings inside fenced code", async (t) => {
