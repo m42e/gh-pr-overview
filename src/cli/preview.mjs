@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { renderPreviewPage } from "../report/preview.mjs";
 import { localScopeHelp, localScopeOptions, selectedLocalScope } from "./local-options.mjs";
 import { localTarget, pullRequestTarget } from "./preview-targets.mjs";
 
@@ -49,11 +49,7 @@ async function main(cwd, overwrite) {
 
   const overview = await import("../overview.mjs");
   const { title, report } = await target.render(overview);
-  const template = readFileSync(new URL("../report/preview.html", import.meta.url), "utf8");
-  const script = /<script>([\s\S]*?)<\/script>/.exec(template)[1];
-  const scriptHash = `sha256-${createHash("sha256").update(script).digest("base64")}`;
-  const placeholders = { TITLE: overview.escapeHtml(title), PAGE: target.page, REPORT: report, SCRIPT_HASH: scriptHash };
-  const html = template.replace(/\{\{(TITLE|PAGE|REPORT|SCRIPT_HASH)\}\}/g, (_, key) => placeholders[key]);
+  const html = renderPreviewPage({ title, page: target.page, report });
   writeReport(output, html, overwrite);
   console.log(output);
 }

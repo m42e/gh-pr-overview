@@ -20,6 +20,7 @@
   "scripts": {
     "overview": "node change-overview.mjs",
     "preview": "node preview.mjs",
+    "screenshot": "node scripts/screenshot.mjs",
     "test": "node --test"
   },
   "dependencies": {
@@ -87,5 +88,8 @@
     "tree-sitter-wasm": "2.0.5",
     "tree-sitter-wasms": "0.1.13",
     "tree-sitter-zsh": "0.64.3"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
   }
 }

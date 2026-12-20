@@ -139,6 +139,8 @@ directory. Click a file or tracked entry name to highlight it in the tree
 and show its patch in a popup or, on screens at least 1200 px wide, in a pane
 beside the tree. An entry diff scrolls to its first highlighted line. It marks
 the selected entry's changes with a blue edge and dims the surrounding lines.
+The theme control beside the heading switches between light, system, and dark
+appearance.
 If a long patch would cut off that line, the preview starts at the entry's
 change instead. The tree lists removed files and entries before additions
 within the same folder or file.
@@ -213,6 +215,28 @@ the local output.
 For uncommitted changes, pass `--local`, `--staged`, or `--unstaged` instead of
 setting the commits, for example
 `npm --prefix path/to/gh-pr-overview run --silent overview -- --staged`.
+
+### Regenerate the README screenshot
+
+After installing the project dependencies, install Playwright's Chromium once
+and run the screenshot script:
+
+```sh
+npx playwright install chromium
+npm run screenshot
+```
+
+The script compares commit `c222a7a` with its first parent, opens the
+`workflowStepPositions` diff, and replaces `docs/overview-example.png`.
+To preview another local commit with a parent, choose an output path:
+
+```sh
+npm run screenshot -- HEAD --output /tmp/overview.png
+```
+
+For another commit, the script opens the first available diff by default.
+Pass `--entry 'path/to/file · entryName'` to select an entry or
+`--entry 'path/to/file'` to select the full file diff.
 
 ## Source layout
 

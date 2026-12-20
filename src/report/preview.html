@@ -6,12 +6,20 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src '{{SCRIPT_HASH}}'; base-uri 'none'">
 <title>{{TITLE}} | {{PAGE}}</title>
 <style>
-:root { color-scheme: light dark; --bg: #f6f8fa; --panel: #fff; --text: #1f2328; --muted: #59636e; --line: #d1d9e0; --link: #0969da; --guide: #91a6bc; --folder: #edf3fa; --folder-text: #203957; --added: #dafbe1; --removed: #ffebe9; --stat-added: #1a7f37; --stat-removed: #d1242f; --focus: #0969da; }
-@media (prefers-color-scheme: dark) { :root { --bg: #010409; --panel: #0d1117; --text: #f0f6fc; --muted: #9198a1; --line: #30363d; --link: #79b8ff; --guide: #59728f; --folder: #192636; --folder-text: #e0eeff; --added: #123023; --removed: #3d2025; --stat-added: #3fb950; --stat-removed: #f85149; --focus: #4493f8; } }
+:root { color-scheme: light; --bg: #f6f8fa; --panel: #fff; --text: #1f2328; --muted: #59636e; --line: #d1d9e0; --link: #0969da; --guide: #91a6bc; --folder: #edf3fa; --folder-text: #203957; --added: #dafbe1; --removed: #ffebe9; --stat-added: #1a7f37; --stat-removed: #d1242f; --focus: #0969da; --scope-opacity: .62; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #010409; --panel: #0d1117; --text: #f0f6fc; --muted: #9198a1; --line: #30363d; --link: #79b8ff; --guide: #59728f; --folder: #192636; --folder-text: #e0eeff; --added: #123023; --removed: #3d2025; --stat-added: #3fb950; --stat-removed: #f85149; --focus: #4493f8; --scope-opacity: .40; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark; --bg: #010409; --panel: #0d1117; --text: #f0f6fc; --muted: #9198a1; --line: #30363d; --link: #79b8ff; --guide: #59728f; --folder: #192636; --folder-text: #e0eeff; --added: #123023; --removed: #3d2025; --stat-added: #3fb950; --stat-removed: #f85149; --focus: #4493f8; --scope-opacity: .40; } }
 * { box-sizing: border-box; }
 body { margin: 0; padding: clamp(12px, 4vw, 40px); background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, sans-serif; }
 main { max-width: 940px; margin: auto; }
-h1 { margin: 0 0 12px; font-size: 21px; overflow-wrap: anywhere; }
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+h1 { min-width: 0; margin: 0; font-size: 21px; overflow-wrap: anywhere; }
+.theme-switch { display: inline-flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); }
+.theme-switch button { display: grid; width: 28px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.theme-switch button:hover { color: var(--text); }
+.theme-switch button[aria-pressed="true"] { background: var(--folder); color: var(--folder-text); }
+.theme-switch button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.theme-switch svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 article { padding: clamp(12px, 3vw, 24px) clamp(12px, 4vw, 32px); padding-left: clamp(8px, 2vw, 16px); border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 article > p:first-child { margin-top: 0; }
 a { color: inherit; text-decoration-color: var(--guide); text-underline-offset: .15em; }
@@ -31,8 +39,7 @@ article ul ul > li:is(:last-child, :nth-last-child(1 of :not([hidden])))::before
 article summary { cursor: pointer; margin-left: -.4rem; padding: .02rem .4rem; border-radius: 5px; }
 article summary:hover { background: var(--folder); }
 article details:not(.file) > summary code { font-size: 1em; }
-article .scope { opacity: .62; }
-@media (prefers-color-scheme: dark) { article .scope { opacity: .40; } }
+article .scope { opacity: var(--scope-opacity); }
 article li > code:first-child, article summary > code:first-child { display: inline-block; min-width: 1.4em; border-radius: 4px; background: var(--bg); color: var(--muted); text-align: center; font-size: .83em; font-weight: 700; }
 article > p:last-child { margin: 1rem 0 0; }
 .diffstat { display: inline-flex; flex: none; width: 36px; height: 3px; margin-left: .5em; vertical-align: .2em; border-radius: 2px; overflow: hidden; opacity: .7; }
@@ -79,12 +86,31 @@ article > p:last-child { margin: 1rem 0 0; }
 </style>
 </head>
 <body><div class="layout"><main>
+<header class="page-header">
 <h1>{{TITLE}}</h1>
+<div class="theme-switch" role="group" aria-label="Color theme">
+<button type="button" data-theme-choice="light" aria-label="Light theme" title="Light" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></button>
+<button type="button" data-theme-choice="auto" aria-label="Use system theme" title="Auto" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></button>
+<button type="button" data-theme-choice="dark" aria-label="Dark theme" title="Dark" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg></button>
+</div>
+</header>
 <article>{{REPORT}}</article>
 </main>
 <aside class="diff-pane diff-view" aria-label="Selected diff" hidden><p class="diff-pane-hint">Select a file or entry name to show its diff here.</p></aside>
 </div>
 <script>
+const themeSwitch = document.querySelector(".theme-switch");
+themeSwitch.addEventListener("click", ({ target }) => {
+  const button = target.closest("button[data-theme-choice]");
+  if (!button) return;
+  const theme = button.dataset.themeChoice;
+  if (theme === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.dataset.theme = theme;
+  for (const option of themeSwitch.querySelectorAll("button")) {
+    option.setAttribute("aria-pressed", String(option === button));
+  }
+});
+
 const scrollToFocus = (view) => {
   const pre = view.querySelector("pre");
   const focus = pre?.querySelector(".diff-line.focus");
