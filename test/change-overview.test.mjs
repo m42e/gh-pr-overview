@@ -1009,3 +1009,30 @@ test("keeps the tree intact when truncating at GitHub's summary byte limit", () 
   assert.equal(summary.split("<details open>").length, summary.split("</details>").length);
   assert.ok(Buffer.byteLength(summary) <= 1024 * 1024);
 });
+
+test("both CLIs load named hooks from an installed package in invocation order", (t) => {
+  const { root, write, commit } = repository(t);
+  write(".gitignore", "node_modules/\n");
+  commit();
+  write("todo.tasks", "build: done\n");
+  write("node_modules/@example/tasks/package.json", JSON.stringify({ exports: "./index.mjs" }));
+  write("node_modules/@example/tasks/index.mjs", `
+    export const id = "tasks";
+    export const label = "Tasks";
+    export const matches = ({ path }) => path.endsWith(".tasks");
+    export const collect = ({ source }) => new Map([
+      ["build", [{ name: "Build task", text: source, line: 1, lastLine: 1 }]]
+    ]);
+  `);
+  write("node_modules/fallback.cjs", `
+    module.exports = { id: "fallback", label: "Fallback", matches: () => true,
+      collect() { throw new Error("Wrong plugin selected"); } };
+  `);
+  const run = (script, ...args) => execFileSync(process.execPath, [
+    fileURLToPath(new URL("../" + script, import.meta.url)), "--local",
+    "--plugin", "@example/tasks", "--plugin", "./node_modules/fallback.cjs", ...args,
+  ], { cwd: root, encoding: "utf8", env: { ...process.env, INIT_CWD: root, GITHUB_STEP_SUMMARY: "" } });
+  assert.match(run("change-overview.mjs"), /Build task/);
+  run("gh-pr-overview", "report.html");
+  assert.match(readFileSync(join(root, "report.html"), "utf8"), /Build task/);
+});

@@ -12,6 +12,7 @@
     "change-overview.mjs",
     "preview.mjs",
     "src",
+    "docs/plugins.md",
     "docs/overview-example.png"
   ],
   "engines": {

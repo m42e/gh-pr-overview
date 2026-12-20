@@ -1,5 +1,6 @@
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { loadOverview, pluginOptions } from "./plugins.mjs";
 import { parseArgs } from "node:util";
 import { renderPreviewPage } from "../report/preview.mjs";
 import { localScopeHelp, localScopeOptions, selectedLocalScope } from "./local-options.mjs";
@@ -9,6 +10,8 @@ const usage = `Usage: gh pr-overview <pull-request-url> [output.html]
        gh pr-overview --local | --staged | --unstaged [output.html]
        gh-pr-overview <pull-request-url> [output.html]
        gh-pr-overview --local | --staged | --unstaged [output.html]
+
+  --plugin <package-or-path>  Load a trusted file plugin (repeatable)
 
 Compare local changes in the current Git working tree:
 ${localScopeHelp}`;
@@ -34,7 +37,7 @@ async function main(cwd, overwrite) {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
     allowPositionals: true,
-    options: { help: { type: "boolean", short: "h" }, ...localScopeOptions },
+    options: { help: { type: "boolean", short: "h" }, ...localScopeOptions, ...pluginOptions },
   });
   if (values.help) {
     console.log(usage);
@@ -47,7 +50,7 @@ async function main(cwd, overwrite) {
   const output = resolve(outputPath ?? target.defaultName);
   if (!overwrite && existsSync(output)) throw new Error(`The output file already exists: ${output}. Choose a different output path.`);
 
-  const overview = await import("../overview.mjs");
+  const overview = await loadOverview(cwd, values.plugin);
   const { title, report } = await target.render(overview);
   const html = renderPreviewPage({ title, page: target.page, report });
   writeReport(output, html, overwrite);

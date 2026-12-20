@@ -1,56 +1,32 @@
 # gh-pr-overview
 
-From the pull request's **Checks**, open the **PR change overview** workflow
+![HTML preview of a pull request](./docs/overview-example.png)
+
+Once the [GitHub Action](#github-action) runs, open the pull request's **Checks**, choose the **PR change overview** workflow
 run and select **Summary** to see:
 
-- Counts of changed files, plus added, modified, and removed functions,
-  configuration entries, and Markdown sections.
-- One directory tree with collapsible folders, and collapsible files when they
-  list changed entries. Changes use compact status symbols: `+` added,
-  `~` modified, `−` removed.
-  File names have a separate source link.
-- A diffstat for each file and tracked entry: added and removed line
-  counts with a five-block bar of their ratio, like GitHub's (the HTML page
-  shows only a thin, dim, fixed-width bar with removals left of additions and
-  grey for the unfilled rest; hover for the counts). A changed line
-  counts for the innermost entry that contains it, so edits in a nested
-  function or subsection don't also count for the enclosing entry.
-- **Diff** sections you can open without leaving the summary. File previews
-  show the Git patch; entry previews show the hunks that touch
-  that entry. Binary files don't have a text preview.
-- Notes on files without tracked changes, grammars that only check syntax,
-  unsupported file types, binary files, and syntax errors.
+- Counts of changed files and tracked entries.
+- A collapsible file tree with change markers and source links.
+- Added and removed line counts for each file and entry.
+- File and entry diffs, with changed lines highlighted.
+- Notes for unsupported files, syntax errors, and files without tracked changes.
 
 The job compares the PR head with its Git merge base, so changes made only on
-the base branch do not show up. Grammars load on demand by file extension or
-recognized filename, such as `Dockerfile` or `Makefile`. The pinned
-`tree-sitter-wasm` npm catalog and supplemental npm packages provide 169
-grammars, installed locally without a native build or per-PR downloads.
+the base branch do not show up. File extensions and recognized filenames select
+the matching Tree-sitter grammar.
 
-- **Functions:** JavaScript (including JSX), TypeScript (including TSX), Python,
-  Bash, C++ (including common header extensions), and Rust have dedicated
-  extraction. Other grammars, such as C, C#, Go, Java, Lua, PHP, Ruby, and Scala,
-  use the catalog's function and method tags where available. Names include
-  recognized enclosing scopes; overloads with the same qualified name are grouped.
-- **Config entries:** JSON (`.json`), YAML (`.yaml`, `.yml`), and TOML (`.toml`).
-  Keys and array entries appear as paths such as `jobs.build.steps[0].run`.
-  Entries that contain no changed lines are left out, such as array items whose
-  index only shifted because an item was inserted or removed before them.
-  TOML tables and dotted keys contribute to the path, including arrays of tables
-  such as `tool.uv.index[0].url`. Arrays are compared by index; YAML aliases
-  are not expanded.
-- **GitHub Actions workflow entries:** YAML files under `.github/workflows/`
-  use a step's unique literal `name` within its job instead of its array index,
-  for example `jobs.build.steps["Build app"].run`. Unnamed steps and steps
-  with duplicate names keep their indexes. Other workflow keys are tracked
-  like regular YAML configuration.
-- **Markdown sections:** `.md` and `.markdown` documents are tracked by
-  their `#` and underlined headings. Entries show the outline path, such as
-  `Guide › Setup`. Changes before the first heading stay at file level, and
-  headings inside code blocks, block quotes, and lists aren't outline entries.
-- **File-level diffs:** Grammars without usable function tags or dedicated
-  extraction still get file-level diffs. This includes the supplemental grammars
-  such as Bicep, Jinja, Luau, SCSS, Starlark, and SystemVerilog.
+- **Functions:** Dedicated extraction for JavaScript, TypeScript, Python, Bash,
+  C++, and Rust; other grammars use function tags where available. Names include
+  enclosing scopes, and overloads are grouped.
+- **Config entries:** JSON, YAML, and TOML keys and array items are tracked by
+  path. Unchanged entries are omitted; arrays compare by index and YAML aliases
+  aren't expanded.
+- **GitHub Actions:** Workflow steps use unique names within each job; unnamed
+  or duplicate names use array indexes. Other keys follow regular YAML tracking.
+- **Markdown sections:** `.md` and `.markdown` headings are tracked by outline
+  path. Content before the first heading stays at file level.
+- **File-level diffs:** Files without supported entry extraction still show a
+  file diff, including Bicep, Jinja, Luau, SCSS, Starlark, and SystemVerilog.
 
 This is a source comparison, not a semantic one. For example, renaming a
 function or heading is shown as removing one name and adding another.
@@ -60,40 +36,37 @@ previews are shortened, and GitHub's 1 MiB summary limit can omit previews
 before it omits tree entries. The summary links to the full PR diff. The
 workflow needs no write permissions or PR comments.
 
-## Add a file plugin
+## GitHub Action
 
-[overview-plugins.mjs](./src/parsing/overview-plugins.mjs) registers the built-in function,
-configuration, GitHub Actions workflow, and Markdown handlers. To try a plugin
-without changing the defaults, create an isolated overview with
-`createOverview({ plugins: [myPlugin] })` from
-[src/overview.mjs](./src/overview.mjs). Use that instance for both
-analysis (`findChanges` or `findLocalChanges`) and rendering
-(`renderOverview` or `renderHtmlOverview`). Plugins are explicit, trusted
-JavaScript code; they are not discovered in the repo being analyzed.
+Save this workflow as `.github/workflows/pr-change-overview.yml` in your repository.
 
-- Set a unique `id` for the entries field in the result and a `label` for its
-  summary count.
-- `matches({ path, grammar, kind, side })` selects a plugin for each available
-  revision. `path` is relative to the repository root, `grammar` may be
-  undefined, `kind` is the Git action (`Added`, `Modified`, `Removed`,
-  `Renamed`, or `Type changed`), and `side` is `before` or `after`. The first
-  matching custom plugin wins; otherwise the built-ins handle the revision.
-- `collect({ path, grammar, kind, side, source, parse })` returns a `Map` from
-  stable entry IDs to arrays of `{ name, text, line, lastLine }` records.
-  `text` is what the overview compares; lines are 1-based and inclusive.
-  Plugins can use the source directly or return
-  `parse(source, grammar, (root) => entries)` to use the shared Tree-sitter
-  parser. Return `null` for a syntax error or `{ note: "..." }` for a
-  file-level diff without entries.
-- Optionally return plain-text metadata from `describeFile(context)`. It runs
-  once for the after revision (before for a deletion) and also receives the
-  assembled `file` result. `source` can be undefined for files that are not
-  read, such as content-identical moves. Both reports show the description
-  beside the filename.
-- Optionally provide `scopeEnd(name)` to split the dimmed scope prefix from
-  the rest of the entry name in HTML, `highlightDescendants` to include nested
-  changes in the focused diff without counting them, or `emptyNote` to
-  explain why a matched file has no tracked changes.
+```yaml
+name: PR change overview
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  overview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: m42e/gh-pr-overview@main
+```
+
+The action reads the base and head commits from the pull request event.
+Full history lets Git find their merge base. The action sets up Node.js 24
+and installs its own dependencies. For a fixed version, replace `main`
+with a reviewed commit SHA.
+
+## File plugins
+
+[Use or write a file plugin](./docs/plugins.md) to track additional file types with `--plugin`.
 
 ## Run locally
 
@@ -102,8 +75,6 @@ JavaScript code; they are not discovered in the repo being analyzed.
 This example shows the changed files and a selected function diff for
 [`c222a7a`](https://github.com/m42e/gh-pr-overview/commit/c222a7a82fd6d7e120dc64f920126f12a18b2bb5)
 in this repository.
-
-![HTML preview with the change tree on the left and the highlighted workflowStepPositions diff on the right](./docs/overview-example.png)
 
 Install dependencies from this directory with Node.js 22 or newer, npm, Git,
 and the GitHub CLI:
