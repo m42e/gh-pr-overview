@@ -99,6 +99,12 @@ JavaScript code; they are not discovered in the repo being analyzed.
 
 ### HTML preview from a PR URL
 
+This example shows the changed files and a selected function diff for
+[`c222a7a`](https://github.com/m42e/gh-pr-overview/commit/c222a7a82fd6d7e120dc64f920126f12a18b2bb5)
+in this repository.
+
+![HTML preview with the change tree on the left and the highlighted workflowStepPositions diff on the right](./docs/overview-example.png)
+
 Install dependencies from this directory with Node.js 22 or newer, npm, Git,
 and the GitHub CLI:
 
