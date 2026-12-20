@@ -403,7 +403,10 @@ test("compares local changes before the first commit and rejects staged conflict
   run("checkout", "-q", "base");
   edit("file.js", "function value() { return 2; }\n");
   commit();
-  assert.equal(spawnSync("git", ["merge", "-q", "other"], { cwd: conflicted }).status, 1);
+  const merge = spawnSync("git", [
+    "-c", "user.name=test", "-c", "user.email=test@example.invalid", "merge", "-q", "other",
+  ], { cwd: conflicted, encoding: "utf8" });
+  assert.equal(merge.status, 1, merge.stderr);
   await assert.rejects(findLocalChanges("staged", conflicted), /unresolved merge conflicts/);
   const [file] = await findLocalChanges("all", conflicted);
   assert.deepEqual([file.kind, file.after.path, file.note], ["Modified", "file.js", "Syntax errors in the after revision."]);
