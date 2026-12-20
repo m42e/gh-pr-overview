@@ -4,10 +4,6 @@
 
 ### HTML preview from a PR URL
 
-This example shows the changed files and a selected function diff for
-[`c222a7a`](https://github.com/m42e/gh-pr-overview/commit/c222a7a82fd6d7e120dc64f920126f12a18b2bb5)
-in this repository.
-
 Install dependencies from this directory with Node.js 22 or newer, npm, Git,
 and the GitHub CLI:
 
@@ -27,18 +23,24 @@ mkdir -p "$HOME/.local/share" &&
   (cd "$extension" && gh extension install .)
 ```
 
-If `gh pr-overview --help` already works, skip installation. Keep the
-checkout and its symlink in place, and run the command from any directory:
+If `gh pr-overview --help` already works, skip installation. Sign in with
+`gh auth login` if needed. Keep the checkout and its symlink in place, and
+run the command from any directory. Replace `PR_NUMBER` in the URL examples
+with a pull request number from this repository.
 
 ```sh
 gh pr-overview https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER
 ```
 
-Sign in first with `gh auth login` if needed. Use
-`github.com` for GitHub.com pull requests. The command prints the path to
-`m42e-gh-pr-overview-pr-PR_NUMBER.html`; open that file in a browser. Without the extension, run
-`npm run preview -- https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER` from the project
-directory. Click a file or tracked entry name to highlight it in the tree
+The command prints the path to `m42e-gh-pr-overview-pr-PR_NUMBER.html`. Open
+that file in a browser. Without the extension, run the following from the
+project directory.
+
+```sh
+npm run preview -- https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER
+```
+
+Click a file or tracked entry name to highlight it in the tree
 and show its patch in a popup or, on screens at least 1200 px wide, in a pane
 beside the tree. An entry diff scrolls to its first highlighted line. It marks
 the selected entry's changes with a blue edge and dims the surrounding lines.
@@ -129,7 +131,9 @@ npx playwright install chromium
 npm run screenshot
 ```
 
-The script compares commit `c222a7a` with its first parent, opens the
+The script compares commit
+[`c222a7a`](https://github.com/m42e/gh-pr-overview/commit/c222a7a82fd6d7e120dc64f920126f12a18b2bb5)
+with its first parent, opens the
 `workflowStepPositions` diff, and replaces `docs/overview-example.png`.
 To preview another local commit with a parent, choose an output path:
 
