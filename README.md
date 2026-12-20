@@ -62,11 +62,11 @@ workflow needs no write permissions or PR comments.
 
 ## Add a file plugin
 
-[overview-plugins.mjs](./overview-plugins.mjs) registers the built-in function,
+[overview-plugins.mjs](./src/parsing/overview-plugins.mjs) registers the built-in function,
 configuration, GitHub Actions workflow, and Markdown handlers. To try a plugin
 without changing the defaults, create an isolated overview with
 `createOverview({ plugins: [myPlugin] })` from
-[change-overview.mjs](./change-overview.mjs). Use that instance for both
+[src/overview.mjs](./src/overview.mjs). Use that instance for both
 analysis (`findChanges` or `findLocalChanges`) and rendering
 (`renderOverview` or `renderHtmlOverview`). Plugins are explicit, trusted
 JavaScript code; they are not discovered in the repo being analyzed.
@@ -150,11 +150,30 @@ one or more types above the tree to show only those files. Aggregate counts
 appear in the Markdown summary, not in the HTML preview.
 No local checkout of the PR is needed.
 
-To choose a different output file, pass its path after the URL. The `gh`
-extension replaces an existing output file once the new report is ready.
-If the output path is a symlink, it replaces the link, not its target.
-`npm run preview` still refuses to overwrite. The HTML embeds source
-excerpts, so treat it like the original PR when sharing it.
+To choose a different output file, pass its path after the URL. Both
+`gh pr-overview` and `gh-pr-overview` replace an existing output file once the
+new report is ready. A symlink at the output path is replaced in place.
+`npm run preview` requires a new output path. The HTML embeds source excerpts,
+so treat it like the original PR when sharing it.
+
+### Standalone command
+
+After `npm ci --ignore-scripts`, run `./gh-pr-overview` directly from the
+checkout, or use its absolute path from another working directory. To install
+`gh-pr-overview` on your PATH, run these commands from the checkout:
+
+```sh
+npm pack
+npm install --global --ignore-scripts --legacy-peer-deps ./gh-pr-overview-0.1.0.tgz
+```
+
+```sh
+gh-pr-overview --staged
+gh-pr-overview https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER report.html
+```
+
+Local reports require Node.js and Git. PR URLs also require an authenticated
+GitHub CLI. Installing the GitHub CLI extension is optional.
 
 ### HTML preview of uncommitted changes
 
@@ -194,6 +213,13 @@ the local output.
 For uncommitted changes, pass `--local`, `--staged`, or `--unstaged` instead of
 setting the commits, for example
 `npm --prefix path/to/gh-pr-overview run --silent overview -- --staged`.
+
+## Source layout
+
+- [src/cli](./src/cli) handles command arguments, PR URLs, and report output.
+- [src/analysis](./src/analysis) reads Git revisions and working-tree snapshots and attributes changes to tracked entries.
+- [src/parsing](./src/parsing) loads Tree-sitter grammars and registers file plugins.
+- [src/report](./src/report) renders Markdown summaries and standalone HTML previews.
 
 ## License
 

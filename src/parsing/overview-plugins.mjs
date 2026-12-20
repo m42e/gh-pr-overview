@@ -1,6 +1,6 @@
-import { collectConfigEntries } from "./config-entries.mjs";
-import { collectFunctionEntries } from "./functions.mjs";
-import { collectMarkdownSections } from "./markdown-sections.mjs";
+import { collectConfigEntries } from "./collectors/config-entries.mjs";
+import { collectFunctionEntries } from "./collectors/functions.mjs";
+import { collectMarkdownSections } from "./collectors/markdown-sections.mjs";
 
 // Separators inside brackets, such as computed keys, don't end an enclosing scope.
 function scopeEnd(name, separators) {

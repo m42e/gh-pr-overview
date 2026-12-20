@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createOverview, findChanges, findLocalChanges, renderHtmlOverview, renderOverview } from "./change-overview.mjs";
+import { createOverview, findChanges, findLocalChanges, renderHtmlOverview, renderOverview } from "../change-overview.mjs";
 
 function repository(t) {
-  const root = mkdtempSync(join(tmpdir(), "pr-change-overview-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pr-change-overview-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["--no-pager", ...args], { cwd: root, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "base");
@@ -726,7 +726,7 @@ test("writes a directory and function tree with safe labels and pinned source li
   write("src/notes.md", "# Notes\n\n</pre><img src=x>\n");
   const head = commit();
   const summaryPath = join(root, "summary.md");
-  const runner = fileURLToPath(new URL("./change-overview.mjs", import.meta.url));
+  const runner = fileURLToPath(new URL("../change-overview.mjs", import.meta.url));
   execFileSync(process.execPath, [runner], {
     cwd: root,
     env: {
@@ -825,13 +825,14 @@ function second() {
   assert.doesNotMatch(preview, />Diff<\/button>/);
 });
 
-const extension = fileURLToPath(new URL("./gh-pr-overview", import.meta.url));
+const extension = fileURLToPath(new URL("../gh-pr-overview", import.meta.url));
 
-test("prints GitHub CLI usage without a pull request", () => {
+test("prints extension and standalone usage without a pull request", () => {
   const usage = /gh pr-overview <pull-request-url> \[output\.html\]\n\s+gh pr-overview --local \| --staged \| --unstaged \[output\.html\]/;
   const help = spawnSync(extension, ["--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.error?.message ?? help.stderr);
   assert.match(help.stdout, usage);
+  assert.match(help.stdout, /gh-pr-overview <pull-request-url> \[output\.html\]/);
   const missing = spawnSync(extension, [], { encoding: "utf8" });
   assert.equal(missing.status, 1, missing.error?.message);
   assert.match(missing.stderr, usage);
@@ -847,7 +848,7 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   const reports = join(root, "reports");
   write("reports/.gitignore", "*\n");
   const env = { ...process.env, npm_lifecycle_event: "preview", INIT_CWD: join(root, "src") };
-  const runner = fileURLToPath(new URL("./preview.mjs", import.meta.url));
+  const runner = fileURLToPath(new URL("../preview.mjs", import.meta.url));
   const report = (...args) => {
     const output = execFileSync(process.execPath, [runner, ...args], { cwd: reports, encoding: "utf8", env }).trim();
     return [output, readFileSync(output, "utf8")];
@@ -858,6 +859,14 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   assert.match(staged, /<title>[^<]+ \(base\) — Staged changes \| Local change overview<\/title>/);
   assert.match(staged, /class="diff-line added">\+function run\(\) \{ return 2;/);
   assert.doesNotMatch(staged, /return 3;|\/blob\//);
+  const standalone = join(reports, "gh-pr-overview");
+  symlinkSync(extension, standalone);
+  const standaloneOutput = join(reports, "standalone.html");
+  assert.equal(execFileSync(standalone, ["--staged", standaloneOutput], {
+    cwd: join(root, "src"), encoding: "utf8",
+  }).trim(), standaloneOutput);
+  assert.equal(readFileSync(standaloneOutput, "utf8"), staged);
+
   const [, all] = report("--local", "all.html");
   assert.match(all, /<h1>[^<]+ \(base\) — Uncommitted changes<\/h1>/);
   assert.match(all, /class="diff-line removed">-function run\(\) \{ return 1;[\s\S]*class="diff-line added">\+function run\(\) \{ return 3;/);
@@ -895,7 +904,7 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   const repositoryUrl = "https://git.example.invalid/Team/Project";
   git("config", "--file", config, `url.${pathToFileURL(root).href}.insteadOf`, `${repositoryUrl}.git`);
 
-  const runner = fileURLToPath(new URL("./preview.mjs", import.meta.url));
+  const runner = fileURLToPath(new URL("../preview.mjs", import.meta.url));
   const prUrl = `${repositoryUrl}/pull/42/files?diff=split#diff-example`;
   const args = [runner, prUrl];
   const options = {
@@ -925,14 +934,14 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/src/file.js"`));
   assert.ok(html.includes(`${repositoryUrl}/pull/42/files`));
   assert.equal(git("rev-parse", "HEAD"), later);
-  assert.deepEqual(readdirSync(temp), []);
+  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("pr-overview-")), []);
 
   const extensionOutput = join(reports, "custom #report.html");
   writeFileSync(extensionOutput, "Previous report", { mode: 0o644 });
   assert.equal(execFileSync(extension, [prUrl, "custom #report.html"], options).trim(), extensionOutput);
   assert.equal(readFileSync(extensionOutput, "utf8"), html);
   assert.equal(statSync(extensionOutput).mode & 0o777, 0o600);
-  assert.deepEqual(readdirSync(temp), []);
+  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("pr-overview-")), []);
 
   const linkedOutput = join(reports, "linked-output.html");
   const linkedReport = join(reports, "linked.html");
@@ -946,7 +955,7 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   assert.equal(duplicate.status, 1);
   assert.match(duplicate.stderr, /output file already exists/);
   assert.equal(readFileSync(output, "utf8"), html);
-  assert.deepEqual(readdirSync(temp), []);
+  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("pr-overview-")), []);
 });
 
 test("keeps an added directory's patch separate from the deleted file it replaced", async (t) => {

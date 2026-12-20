@@ -1,8 +1,19 @@
 {
   "name": "gh-pr-overview",
+  "version": "0.1.0",
   "license": "MIT",
   "private": true,
   "type": "module",
+  "bin": {
+    "gh-pr-overview": "./gh-pr-overview"
+  },
+  "files": [
+    "gh-pr-overview",
+    "change-overview.mjs",
+    "preview.mjs",
+    "src",
+    "docs/overview-example.png"
+  ],
   "engines": {
     "node": ">=22"
   },

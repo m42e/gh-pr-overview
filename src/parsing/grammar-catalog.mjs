@@ -1,13 +1,10 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const manifest = require("tree-sitter-wasm/manifest.json");
 const wasmDir = dirname(require.resolve("@vscode/tree-sitter-wasm"));
-// Supplemental packages don't all export their WASM files.
-const modulesDir = fileURLToPath(new URL("./node_modules/", import.meta.url));
 const dedicated = new Set(["bash", "cpp", "javascript", "python", "rust", "tsx", "typescript"]);
 const configWasm = new Map([
   ["json", "tree-sitter-json/tree-sitter-json.wasm"],
@@ -76,7 +73,7 @@ export function grammarForPath(path) {
 
 export function grammarAsset(grammar) {
   if (configWasm.has(grammar)) return require.resolve(configWasm.get(grammar));
-  if (supplementalWasm.has(grammar)) return join(modulesDir, supplementalWasm.get(grammar));
+  if (supplementalWasm.has(grammar)) return require.resolve(supplementalWasm.get(grammar));
   if (hasDedicatedFunctions(grammar)) return join(wasmDir, `tree-sitter-${grammar}.wasm`);
   return require.resolve(`tree-sitter-wasm/${grammar}/tree-sitter-${grammar}.wasm`);
 }

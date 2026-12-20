@@ -1,4 +1,4 @@
-import { hasDedicatedFunctions } from "./grammar-catalog.mjs";
+import { hasDedicatedFunctions } from "../grammar-catalog.mjs";
 
 const declarations = new Set([
   "function_definition", "function_declaration", "generator_function_declaration",
