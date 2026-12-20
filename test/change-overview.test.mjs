@@ -808,6 +808,12 @@ function second() {
   const scopes = files.find(({ after }) => after.path === "src/nested.js").functions;
   const stats = Object.fromEntries(scopes.map(({ name, diff }) => [name, [diff.added, diff.removed, diff.focus]]));
   assert.deepEqual(stats, { outer: [1, 1, [2, 3]], "outer.inner": [1, 1, [5, 6]] });
+  assert.deepEqual(scopes[0].diff.fullFunction, {
+    text: nested("new-outer", "new-inner").trimEnd(),
+    focus: [1],
+    kind: "added",
+  });
+  assert.deepEqual(scopes[1].diff.fullFunction.focus, [1]);
 
   const preview = renderHtmlOverview(files);
   const firstPopup = /popovertarget="(diff-\d+)" aria-label="Diff: src\/module\.js · first"><code>first<\/code><\/button>[^\n]*?<dialog popover id="\1"[^>]* aria-label="src\/module\.js · first">(.*?)<\/dialog>/.exec(preview);
@@ -816,6 +822,9 @@ function second() {
   assert.match(firstPopup[2], /popovertargetaction="hide" autofocus>Close<\/button>/);
   assert.match(firstPopup[2], /class="diff-line removed focus">-.*old-first/);
   assert.match(firstPopup[2], /class="diff-line added focus">\+.*new-first/);
+  assert.match(firstPopup[2], /aria-label="Full function" hidden><code><span class="diff-line">function first\(\)/);
+  assert.match(firstPopup[2], /class="diff-line added focus">  return .*new-first/);
+  assert.match(firstPopup[2], />Show full function<\/button>/);
   assert.doesNotMatch(firstPopup[2], /new-second/);
   assert.match(preview, /Preview shortened/);
   assert.match(preview, /<code><span class="scope">outer\.<\/span>inner<\/code>/);

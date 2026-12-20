@@ -63,8 +63,8 @@ function diffStat(diff, html) {
 }
 
 // The trigger may sit in a file's <summary>; the body must not, or clicks in it would toggle the file.
-function renderDiff({ text, truncated, focus = [] }, title, id, shortened) {
-  const note = truncated ? `<p>${secondary(shortened)}</p>` : "";
+function renderDiff({ text, truncated, focus = [], fullFunction }, title, id, shortened) {
+  const note = truncated ? `<p${id ? ' class="diff-note"' : ""}>${secondary(shortened)}</p>` : "";
   const escapePatch = (value) => escapeHtml(value).replace(/[\r\n]/g, entity);
   if (!id) {
     return { body: `\n<details><summary>${secondary("Diff")}</summary><pre><code>${escapePatch(text)}</code></pre>${note}</details>` };
@@ -75,12 +75,23 @@ function renderDiff({ text, truncated, focus = [] }, title, id, shortened) {
     return `<span class="diff-line${kind}${focused.has(index) ? " focus" : ""}">${escapePatch(line)}</span>`;
   }).join("");
   const label = escapePatch(title);
+  const sourceFocus = new Set(fullFunction?.focus);
+  const sourceLines = fullFunction?.text.split("\n").map((line, index) => {
+    const marked = sourceFocus.has(index) ? ` ${fullFunction.kind} focus` : "";
+    return `<span class="diff-line${marked}">${escapePatch(line)}</span>`;
+  }).join("&#10;");
+  const source = fullFunction
+    ? `<pre class="full-function" tabindex="0" aria-label="Full function" hidden><code>${sourceLines}</code></pre>`
+    : "";
+  const toggle = fullFunction
+    ? '<button type="button" class="function-toggle">Show full function</button>'
+    : "";
   return {
     id,
     title: label,
     body: `<dialog popover id="${id}" class="diff-popup diff-view" aria-label="${label}">` +
-      `<pre tabindex="0" aria-label="Unified diff"><code>${lines}</code></pre>${note}` +
-      `<footer><button type="button" popovertarget="${id}" popovertargetaction="hide" autofocus>Close</button></footer></dialog>`,
+      `<pre tabindex="0" aria-label="Unified diff"><code>${lines}</code></pre>${source}${note}` +
+      `<footer>${toggle}<button type="button" popovertarget="${id}" popovertargetaction="hide" autofocus>Close</button></footer></dialog>`,
   };
 }
 

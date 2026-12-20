@@ -52,8 +52,36 @@ function lineOwners(hunks, entries) {
   return owners;
 }
 
+function fullFunctionPreview(definitions, side, hunks, highlights) {
+  const changedLines = new Set();
+  for (const hunk of hunks) {
+    for (const change of hunk.changes) {
+      if (change?.[0] === side && highlights(change)) changedLines.add(change[1]);
+    }
+  }
+  const lines = [];
+  const focus = [];
+  for (const { prefix, text, firstLine, line } of definitions) {
+    if (lines.length) lines.push("");
+    const prefixLines = prefix.split("\n");
+    const leading = prefixLines.pop();
+    for (const [offset, content] of prefixLines.entries()) {
+      if (changedLines.has(firstLine + offset)) focus.push(lines.length);
+      lines.push(content);
+    }
+    for (const [offset, content] of text.split("\n").entries()) {
+      if (changedLines.has(line + offset) ||
+          (offset === 0 && leading && changedLines.has(firstLine + prefixLines.length))) {
+        focus.push(lines.length);
+      }
+      lines.push(offset === 0 ? leading + content : content);
+    }
+  }
+  return { text: lines.join("\n"), focus, kind: side === "before" ? "removed" : "added" };
+}
+
 function changedEntries(before, after, hunks, plugin) {
-  const entries = compareEntries(before, after);
+  const entries = compareEntries(before, after, plugin.id === "functions");
   if (plugin.id === "configEntries") {
     const order = new Map();
     let position = 0;
@@ -76,7 +104,7 @@ function changedEntries(before, after, hunks, plugin) {
   const claimed = new Set([...owners.values()].flat());
   // Path matching also flags entries whose list index merely shifted; dropping those that own no changed lines hides them.
   return entries.map((entry) => {
-    const { beforeRanges, afterRanges, ...rest } = entry;
+    const { beforeRanges, afterRanges, fullSource, ...rest } = entry;
     const ranges = { before: beforeRanges, after: afterRanges };
     const contains = ([side, line]) => ranges[side].some(([first, last]) => first <= line && line <= last);
     // Fall back to the whole definition when a line shared with a nested entry was its only change.
@@ -84,7 +112,12 @@ function changedEntries(before, after, hunks, plugin) {
       ? (change) => owners.get(change)?.includes(entry)
       : contains;
     const highlights = plugin.highlightDescendants ? contains : owns;
-    return { ...rest, diff: diffPreview(entryHunks(hunks, beforeRanges, afterRanges), owns, highlights) };
+    const relatedHunks = entryHunks(hunks, beforeRanges, afterRanges);
+    const diff = diffPreview(relatedHunks, owns, highlights);
+    if (diff && fullSource?.every(Boolean)) {
+      diff.fullFunction = fullFunctionPreview(fullSource, afterRanges.length ? "after" : "before", relatedHunks, highlights);
+    }
+    return { ...rest, diff };
   }).filter(({ diff }) => diff && diff.added + diff.removed);
 }
 

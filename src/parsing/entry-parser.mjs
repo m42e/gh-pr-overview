@@ -40,7 +40,7 @@ export async function createEntryParser() {
   };
 }
 
-export function compareEntries(before, after) {
+export function compareEntries(before, after, includeFullSource) {
   const changes = [];
   for (const key of new Set([...after.keys(), ...before.keys()])) {
     const previous = before.get(key) ?? [];
@@ -55,6 +55,9 @@ export function compareEntries(before, after) {
       after: (current[index] ?? current[0])?.line,
       beforeRanges: previous.map(({ line, firstLine, lastLine }) => [firstLine ?? line, lastLine]),
       afterRanges: current.map(({ line, firstLine, lastLine }) => [firstLine ?? line, lastLine]),
+      ...(includeFullSource && {
+        fullSource: (current.length ? current : previous).map(({ fullSource }) => fullSource),
+      }),
     });
   }
   return changes;

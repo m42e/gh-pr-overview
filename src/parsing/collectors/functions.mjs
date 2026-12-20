@@ -211,13 +211,19 @@ function collectFunctions(root, source, grammar, tags) {
   for (const [key, definitions] of functions) {
     functions.set(key, definitions.map(({ name, line, firstLine, lastLine, start, end, prefix, nested }) => {
       // A body edit in a named nested function should not also mark its enclosing function modified.
+      const definitionStart = start;
       const fragments = [prefix];
       for (const child of nested) {
         fragments.push(source.slice(start, child.start));
         start = child.end;
       }
       fragments.push(source.slice(start, end));
-      return { name, line, firstLine, lastLine, text: fragments.join("") };
+      return {
+        name, line, firstLine, lastLine, text: fragments.join(""),
+        get fullSource() {
+          return { prefix, text: source.slice(definitionStart, end), firstLine, line };
+        },
+      };
     }));
   }
   return functions;

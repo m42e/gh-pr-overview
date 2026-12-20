@@ -36,6 +36,24 @@ previews are shortened, and GitHub's 1 MiB summary limit can omit previews
 before it omits tree entries. The summary links to the full PR diff. The
 workflow needs no write permissions or PR comments.
 
+## GitHub CLI extension
+
+With Node.js 22 or newer, npm, Git, and the GitHub CLI installed, run:
+
+```sh
+gh repo clone m42e/gh-pr-overview
+cd gh-pr-overview
+npm ci --ignore-scripts --legacy-peer-deps
+gh extension install .
+```
+
+Run `gh pr-overview https://github.com/OWNER/REPO/pull/123` for a pull request
+or `gh pr-overview --local` from a Git working tree for uncommitted changes.
+Sign in with `gh auth login` if needed for PR access. The command prints the
+path to the generated HTML report. You can pass an output path as the last
+argument. See the [development guide](./docs/development.md#run-locally) for
+more options.
+
 ## GitHub Action
 
 Save this workflow as `.github/workflows/pr-change-overview.yml` in your repository.

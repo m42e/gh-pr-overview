@@ -65,9 +65,11 @@ article > p:last-child { margin: 1rem 0 0; }
 .diff-popup { width: min(900px, calc(100% - 1.5rem)); max-height: 85dvh; margin: auto; box-shadow: 0 12px 40px #0005; white-space: normal; }
 .diff-popup:popover-open { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; }
 .diff-popup::backdrop { background: #0006; }
-.diff-popup footer { display: flex; justify-content: flex-end; padding: .5rem 1rem; border-top: 1px solid var(--line); }
+.diff-view footer { display: flex; justify-content: flex-end; gap: .5rem; padding: .5rem 1rem; border-top: 1px solid var(--line); }
 .diff-view pre { margin: 0; padding: .5rem 0; overflow: auto; overscroll-behavior: contain; background: var(--bg); font-size: 14px; }
 .diff-view pre code { display: block; width: max-content; min-width: 100%; }
+.full-function code { white-space: normal; }
+.full-function .diff-line { white-space: pre; min-height: 1lh; }
 .diff-line { display: block; padding: 0 1rem; }
 .diff-line.added { background: var(--added); }
 .diff-line.removed { background: var(--removed); }
@@ -81,7 +83,7 @@ article > p:last-child { margin: 1rem 0 0; }
 @media (min-width: 1200px) {
   .layout:has(> .diff-pane:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; gap: 20px; }
   .layout:has(> .diff-pane:not([hidden])) main { max-width: none; }
-  .diff-pane:not([hidden]) { display: grid; grid-template-rows: minmax(0, 1fr) auto; position: sticky; top: 40px; height: calc(100dvh - 80px); border-color: var(--line); overflow: hidden; }
+  .diff-pane:not([hidden]) { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; position: sticky; top: 40px; height: calc(100dvh - 80px); border-color: var(--line); overflow: hidden; }
 }
 </style>
 </head>
@@ -112,7 +114,7 @@ themeSwitch.addEventListener("click", ({ target }) => {
 });
 
 const scrollToFocus = (view) => {
-  const pre = view.querySelector("pre");
+  const pre = view.querySelector("pre:not([hidden])");
   const focus = pre?.querySelector(".diff-line.focus");
   if (!focus) return;
   pre.style.removeProperty("padding-bottom");
@@ -125,41 +127,97 @@ const scrollToFocus = (view) => {
   }
   pre.scrollTo(0, offset - focus.offsetHeight);
 };
+const pane = document.querySelector(".diff-pane");
+const split = matchMedia("(min-width: 1200px)");
+const paneHint = pane.firstElementChild;
+let currentTrigger;
+
+function readSelection() {
+  const match = /^#(diff-\d+)(-full)?$/.exec(location.hash);
+  const popup = match && document.getElementById(match[1]);
+  return {
+    popup,
+    full: Boolean(match?.[2] && popup?.querySelector(".full-function")),
+  };
+}
+
+function writeSelection(popup, full = false) {
+  const hash = popup ? `#${popup.id}${full ? "-full" : ""}` : "";
+  if (location.hash !== hash) {
+    history.replaceState(history.state, "", hash || location.href.split("#")[0]);
+  }
+}
+
+function showFunction(view, full) {
+  const source = view.querySelector(".full-function");
+  if (!source) return;
+  source.hidden = !full;
+  view.querySelector('pre[aria-label="Unified diff"]').hidden = full;
+  const note = view.querySelector(".diff-note");
+  if (note) note.hidden = full;
+  view.querySelector(".function-toggle").textContent = full ? "Show diff" : "Show full function";
+}
+
+function restoreSelection() {
+  const { popup, full } = readSelection();
+  const open = document.querySelector(".diff-popup:popover-open");
+  if (open && (split.matches || open !== popup)) open.hidePopover();
+
+  currentTrigger?.removeAttribute("aria-current");
+  currentTrigger = popup && document.querySelector(`.diff-trigger[popovertarget="${popup.id}"]`);
+  currentTrigger?.setAttribute("aria-current", "true");
+  if (!popup || !split.matches) {
+    pane.setAttribute("aria-label", "Selected diff");
+    pane.replaceChildren(paneHint);
+    if (popup) {
+      showFunction(popup, full);
+      if (open !== popup) popup.showPopover({ source: currentTrigger });
+    }
+    return;
+  }
+
+  const view = popup.cloneNode(true);
+  showFunction(view, full);
+  const footer = view.querySelector("footer");
+  footer.querySelector('[popovertargetaction="hide"]').remove();
+  if (!footer.childElementCount) footer.remove();
+  pane.setAttribute("aria-label", view.getAttribute("aria-label"));
+  pane.replaceChildren(...view.childNodes);
+  scrollToFocus(pane);
+}
+
 document.addEventListener("toggle", ({ newState, target }) => {
   if (!target.classList.contains("diff-popup")) return;
   if (newState === "open") scrollToFocus(target);
-  syncSelection();
+  else if (!split.matches && readSelection().popup === target && !target.matches(":popover-open")) {
+    writeSelection(null);
+    restoreSelection();
+  }
 }, true);
 
-const pane = document.querySelector(".diff-pane");
-const split = matchMedia("(min-width: 1200px)");
-let paneTrigger;
-let currentTrigger;
-function syncSelection() {
-  const popup = document.querySelector(".diff-popup:popover-open");
-  const trigger = popup
-    ? document.querySelector(`.diff-trigger[popovertarget="${CSS.escape(popup.id)}"]`)
-    : split.matches ? paneTrigger : null;
-  if (trigger === currentTrigger) return;
-  currentTrigger?.removeAttribute("aria-current");
-  currentTrigger = trigger;
-  currentTrigger?.setAttribute("aria-current", "true");
-}
-split.addEventListener("change", syncSelection);
-pane.hidden = false;
 document.addEventListener("click", (event) => {
+  const toggle = event.target.closest(".function-toggle");
+  if (toggle) {
+    const { popup, full } = readSelection();
+    writeSelection(popup, !full);
+    const view = toggle.closest(".diff-view");
+    showFunction(view, !full);
+    scrollToFocus(view);
+    return;
+  }
   const trigger = event.target.closest(".diff-trigger");
-  if (!trigger || !split.matches) return;
-  // Cancelling the click keeps the popup closed; the pane shows a copy of its content instead.
+  if (!trigger) return;
   event.preventDefault();
-  const view = document.getElementById(trigger.getAttribute("popovertarget")).cloneNode(true);
-  view.querySelector("footer").remove();
-  pane.setAttribute("aria-label", view.getAttribute("aria-label"));
-  pane.replaceChildren(...view.childNodes);
-  paneTrigger = trigger;
-  syncSelection();
-  scrollToFocus(pane);
+  const popup = document.getElementById(trigger.getAttribute("popovertarget"));
+  if (!split.matches && popup.matches(":popover-open")) writeSelection(null);
+  else writeSelection(popup);
+  restoreSelection();
 });
+
+split.addEventListener("change", restoreSelection);
+window.addEventListener("hashchange", restoreSelection);
+pane.hidden = false;
+restoreSelection();
 
 const filter = document.querySelector(".type-filter");
 if (filter) {
