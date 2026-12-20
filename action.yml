@@ -1,5 +1,8 @@
 name: PR change overview
 description: Show changed files and entries in the pull request workflow summary.
+branding:
+  icon: git-pull-request
+  color: purple
 runs:
   using: composite
   steps:
