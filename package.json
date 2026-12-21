@@ -19,6 +19,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "build:extension": "node scripts/build-extension.mjs",
     "overview": "node change-overview.mjs",
     "preview": "node preview.mjs",
     "screenshot": "node scripts/screenshot.mjs",

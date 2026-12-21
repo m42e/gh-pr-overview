@@ -1,0 +1,78 @@
+name: Release GitHub CLI extension
+
+on:
+  push:
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release-extension.yml
+      - .npmrc
+      - package.json
+      - package-lock.json
+      - gh-pr-overview
+      - scripts/build-extension.mjs
+      - 'src/**'
+      - test/change-overview.test.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15-intel
+            platform: darwin-amd64
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: windows-latest
+            platform: windows-amd64.exe
+          - runner: windows-11-arm
+            platform: windows-arm64.exe
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build:extension
+      - name: Smoke-test the release binary
+        env:
+          PR_OVERVIEW_EXTENSION_BINARY: ${{ github.workspace }}/dist/gh-pr-overview-${{ matrix.platform }}
+        run: node --test --test-name-pattern="^runs the prebuilt extension" test/change-overview.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: gh-pr-overview-${{ matrix.platform }}
+          path: dist/gh-pr-overview-${{ matrix.platform }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gh-pr-overview-*
+          path: dist
+          merge-multiple: true
+      - name: Publish matching GitHub CLI assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/gh-pr-overview-*

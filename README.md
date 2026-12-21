@@ -38,14 +38,16 @@ workflow needs no write permissions or PR comments.
 
 ## GitHub CLI extension
 
-With Node.js 22 or newer, npm, Git, and the GitHub CLI installed, run:
+Once a release with prebuilt binaries is published, install it with the
+GitHub CLI and Git. You don't need Node.js, npm, or a local clone.
 
 ```sh
-gh repo clone m42e/gh-pr-overview
-cd gh-pr-overview
-npm ci --ignore-scripts --legacy-peer-deps
-gh extension install .
+gh extension install m42e/gh-pr-overview
 ```
+
+Prebuilt binaries are provided for Linux, macOS, and Windows on x64 and ARM64.
+Use `gh extension upgrade pr-overview` to update. For older releases without
+binaries or other platforms, see [the source installation](./docs/development.md#run-locally).
 
 Run `gh pr-overview https://github.com/OWNER/REPO/pull/123` for a pull request
 or `gh pr-overview --local` from a Git working tree for uncommitted changes.

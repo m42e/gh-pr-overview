@@ -1048,3 +1048,34 @@ test("both CLIs load named hooks from an installed package in invocation order",
   run("gh-pr-overview", "report.html");
   assert.match(readFileSync(join(root, "report.html"), "utf8"), /Build task/);
 });
+
+test("runs the prebuilt extension with bundled grammars, HTML, and an external plugin", {
+  skip: !process.env.PR_OVERVIEW_EXTENSION_BINARY,
+}, (t) => {
+  const { root, write } = repository(t);
+  write("job.js", "function releaseJob() { return 1; }\n");
+  write("job.yml", "releaseYaml: true\n");
+  write("job.go", "package main\nfunc releaseGo() {}\n");
+  write("custom.tasks", "release: done\n");
+  write("node_modules/release-test-plugin/package.json", JSON.stringify({ exports: "./plugin.mjs" }));
+  write("node_modules/release-test-plugin/plugin.mjs", `
+    export const id = "tasks";
+    export const label = "Tasks";
+    export const matches = ({ path }) => path.endsWith(".tasks");
+    export const collect = ({ source }) => new Map([
+      ["release", [{ name: "Release task", text: source, line: 1, lastLine: 1 }]]
+    ]);
+  `);
+  write(".gitignore", "node_modules/\n");
+  const run = (...args) => execFileSync(process.env.PR_OVERVIEW_EXTENSION_BINARY, args, {
+    cwd: root, encoding: "utf8",
+  }).trim();
+  assert.match(run("--help"), /Usage: gh pr-overview/);
+  const report = join(root, "report.html");
+  assert.equal(run("--local", "--plugin", "release-test-plugin", report), report);
+  const html = readFileSync(report, "utf8");
+  assert.match(html, /^<!doctype html>/i);
+  for (const entry of ["releaseJob", "releaseYaml", "releaseGo", "Release task"]) {
+    assert.ok(html.includes(`>${entry}<`), `Missing tracked entry: ${entry}`);
+  }
+});

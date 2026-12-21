@@ -152,3 +152,23 @@ Pass `--entry 'path/to/file · entryName'` to select an entry or
 - [src/parsing](../src/parsing) loads Tree-sitter grammars and registers file plugins.
 - [src/report](../src/report) renders Markdown summaries and standalone HTML previews.
 
+## Build and release the GitHub CLI extension
+
+With Node.js 26.11 or newer from the Node.js 26 release line and the
+dependencies installed, run:
+
+```sh
+npm run build:extension
+```
+
+The build writes a standalone executable for the current platform and
+architecture to `dist/`. It embeds Node.js, the Tree-sitter grammars, and the
+HTML template. The executable still uses Git and the GitHub CLI from your
+environment. On macOS, the build uses `codesign` for ad-hoc signing.
+
+To publish a release, push a new `vMAJOR.MINOR.PATCH` tag pointing to the
+desired commit. The [release workflow](../.github/workflows/release-extension.yml)
+builds and smoke-tests each platform before publishing all binaries as GitHub
+Release assets. Their filenames match the platform suffixes expected by
+`gh extension install`.
+
