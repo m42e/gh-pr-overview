@@ -49,12 +49,14 @@ Prebuilt binaries are provided for Linux, macOS, and Windows on x64 and ARM64.
 Use `gh extension upgrade pr-overview` to update. For older releases without
 binaries or other platforms, see [the source installation](./docs/development.md#run-locally).
 
-Run `gh pr-overview https://github.com/OWNER/REPO/pull/123` for a pull request
-or `gh pr-overview --local` from a Git working tree for uncommitted changes.
+Run `gh pr-overview https://github.com/OWNER/REPO/pull/123` for a pull request,
+`gh pr-overview HEAD` (or any commit, branch, or `base..head` range) for
+commits, or just `gh pr-overview` from a Git working tree for uncommitted changes.
 Sign in with `gh auth login` if needed for PR access. The command prints the
-path to the generated HTML report. You can pass an output path as the last
-argument. See the [development guide](./docs/development.md#run-locally) for
-more options.
+path to the generated HTML report in a private temporary directory. Pass an
+output path as the last argument to save it elsewhere. Use `--open` to open the
+preview or `--serve` to get a loopback URL for port forwarding. See [opening a
+preview](./docs/development.md#open-an-html-preview-locally-or-over-ssh) for details.
 
 ## GitHub Action
 

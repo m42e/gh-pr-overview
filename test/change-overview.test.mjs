@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createOverview, findChanges, findLocalChanges, renderHtmlOverview, renderOverview } from "../change-overview.mjs";
@@ -838,16 +840,22 @@ function second() {
 });
 
 const extension = fileURLToPath(new URL("../gh-pr-overview", import.meta.url));
+const runner = fileURLToPath(new URL("../preview.mjs", import.meta.url));
 
 test("prints extension and standalone usage without a pull request", () => {
-  const usage = /gh pr-overview <pull-request-url> \[output\.html\]\n\s+gh pr-overview --local \| --staged \| --unstaged \[output\.html\]/;
+  const usage = /gh pr-overview <pull-request-url> \[output\.html\]\n\s+gh pr-overview <commit> \| <base>\.\.<head> \[output\.html\]\n\s+gh pr-overview \[--local \| --staged \| --unstaged\] \[output\.html\]/;
   const help = spawnSync(extension, ["--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.error?.message ?? help.stderr);
   assert.match(help.stdout, usage);
   assert.match(help.stdout, /gh-pr-overview <pull-request-url> \[output\.html\]/);
-  const missing = spawnSync(extension, [], { encoding: "utf8" });
-  assert.equal(missing.status, 1, missing.error?.message);
-  assert.match(missing.stderr, usage);
+  assert.match(help.stdout, /--open\b/);
+  assert.match(help.stdout, /--serve\b/);
+  const extra = spawnSync(extension, ["HEAD", "out.html", "extra"], { encoding: "utf8" });
+  assert.equal(extra.status, 1, extra.error?.message);
+  assert.match(extra.stderr, usage);
+  const conflict = spawnSync(extension, ["--local", "--open", "--serve"], { encoding: "utf8" });
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /Use either --open or --serve, not both/);
 });
 
 test("writes standalone HTML for local changes from the calling directory", (t) => {
@@ -859,24 +867,30 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   write("src/file.js", "function run() { return 3; }\n");
   const reports = join(root, "reports");
   write("reports/.gitignore", "*\n");
-  const env = { ...process.env, npm_lifecycle_event: "preview", INIT_CWD: join(root, "src") };
-  const runner = fileURLToPath(new URL("../preview.mjs", import.meta.url));
+  const temp = join(reports, "temp");
+  mkdirSync(temp);
+  const env = { ...process.env, TMPDIR: temp, npm_lifecycle_event: "preview", INIT_CWD: join(root, "src") };
   const report = (...args) => {
     const output = execFileSync(process.execPath, [runner, ...args], { cwd: reports, encoding: "utf8", env }).trim();
     return [output, readFileSync(output, "utf8")];
   };
 
   const [output, staged] = report("--staged");
-  assert.equal(output, join(reports, `${root.split("/").at(-1).toLowerCase()}-staged-changes.html`));
+  assert.equal(dirname(dirname(output)), temp);
+  assert.equal(basename(output), `${basename(root).toLowerCase()}-staged-changes.html`);
+  assert.equal(statSync(dirname(output)).mode & 0o777, 0o700);
+  assert.equal(statSync(output).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(reports).sort(), [".gitignore", "temp"]);
   assert.match(staged, /<title>[^<]+ \(base\) — Staged changes \| Local change overview<\/title>/);
   assert.match(staged, /class="diff-line added">\+function run\(\) \{ return 2;/);
   assert.doesNotMatch(staged, /return 3;|\/blob\//);
   const standalone = join(reports, "gh-pr-overview");
   symlinkSync(extension, standalone);
-  const standaloneOutput = join(reports, "standalone.html");
-  assert.equal(execFileSync(standalone, ["--staged", standaloneOutput], {
-    cwd: join(root, "src"), encoding: "utf8",
-  }).trim(), standaloneOutput);
+  const standaloneOutput = execFileSync(standalone, ["--staged"], {
+    cwd: join(root, "src"), encoding: "utf8", env: { ...process.env, TMPDIR: temp },
+  }).trim();
+  assert.equal(dirname(dirname(standaloneOutput)), temp);
+  assert.notEqual(dirname(standaloneOutput), dirname(output));
   assert.equal(readFileSync(standaloneOutput, "utf8"), staged);
 
   const [, all] = report("--local", "all.html");
@@ -887,6 +901,43 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   const conflict = spawnSync(process.execPath, [runner, "--staged", "--unstaged"], { cwd: reports, encoding: "utf8", env });
   assert.equal(conflict.status, 1);
   assert.match(conflict.stderr, /Use only one of --local, --staged, and --unstaged/);
+
+  const [defaultOutput, implicit] = report();
+  assert.equal(basename(defaultOutput), `${basename(root).toLowerCase()}-local-changes.html`);
+  assert.equal(implicit, all);
+});
+
+test("detects Git commits, refs, and ranges as preview targets", (t) => {
+  const { root, git, write, commit } = repository(t);
+  write("src/file.js", "function run() { return 1; }\n");
+  const first = commit();
+  write("src/file.js", "function run() { return 2; }\n");
+  const second = commit();
+  write("src/file.js", "function run() { return 3; }\n");
+  const third = commit();
+  write("HEAD", "not a revision\n");
+  const temp = join(root, "temp");
+  mkdirSync(temp);
+  const options = { cwd: join(root, "src"), encoding: "utf8", env: { ...process.env, TMPDIR: temp, npm_lifecycle_event: "" } };
+  const report = (...args) => readFileSync(execFileSync(process.execPath, [runner, ...args], options).trim(), "utf8");
+  const short = (oid) => git("rev-parse", "--short", oid);
+
+  const head = report("HEAD");
+  assert.match(head, new RegExp(`<title>[^<]+ — HEAD \\(${short(third)}\\) [^<]+ \\| Commit change overview</title>`));
+  assert.match(head, /class="diff-line removed">-function run\(\) \{ return 2;[\s\S]*class="diff-line added">\+function run\(\) \{ return 3;/);
+  assert.doesNotMatch(head, /return 1;/);
+  assert.equal(report(third.slice(0, 10)), head.replaceAll("HEAD (", `${third.slice(0, 10)} (`));
+
+  const range = report(`${short(first)}..HEAD~1`);
+  assert.match(range, /class="diff-line added">\+function run\(\) \{ return 2;/);
+  assert.doesNotMatch(range, /return 3;/);
+  assert.equal(git("rev-parse", "HEAD~1"), second);
+
+  for (const [input, message] of [["missing-ref", /Not a pull request URL or Git revision: missing-ref/], [first, /root commit/]]) {
+    const failed = spawnSync(process.execPath, [runner, input], options);
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, message);
+  }
 });
 
 test("writes standalone HTML for a PR URL using the reported commits", (t) => {
@@ -916,7 +967,6 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   const repositoryUrl = "https://git.example.invalid/Team/Project";
   git("config", "--file", config, `url.${pathToFileURL(root).href}.insteadOf`, `${repositoryUrl}.git`);
 
-  const runner = fileURLToPath(new URL("../preview.mjs", import.meta.url));
   const prUrl = `${repositoryUrl}/pull/42/files?diff=split#diff-example`;
   const args = [runner, prUrl];
   const options = {
@@ -931,8 +981,10 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
       GIT_WORK_TREE: root,
     },
   };
-  const output = join(reports, "team-project-pr-42.html");
-  assert.equal(execFileSync(process.execPath, args, options).trim(), output);
+  const output = execFileSync(process.execPath, args, options).trim();
+  assert.equal(dirname(dirname(output)), temp);
+  assert.equal(basename(output), "team-project-pr-42.html");
+  const savedReports = [basename(dirname(output))];
   const html = readFileSync(output, "utf8");
   assert.match(html, /^<!doctype html>/);
   assert.match(html, /<h1>Team\/Project#42 — Preview &#60;script&#62; &#38; \{\{REPORT\}\}<\/h1>/);
@@ -946,14 +998,14 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   assert.ok(html.includes(`${repositoryUrl}/blob/${head}/src/file.js"`));
   assert.ok(html.includes(`${repositoryUrl}/pull/42/files`));
   assert.equal(git("rev-parse", "HEAD"), later);
-  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("pr-overview-")), []);
+  assert.deepEqual(readdirSync(temp), savedReports);
 
   const extensionOutput = join(reports, "custom #report.html");
   writeFileSync(extensionOutput, "Previous report", { mode: 0o644 });
   assert.equal(execFileSync(extension, [prUrl, "custom #report.html"], options).trim(), extensionOutput);
   assert.equal(readFileSync(extensionOutput, "utf8"), html);
   assert.equal(statSync(extensionOutput).mode & 0o777, 0o600);
-  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("pr-overview-")), []);
+  assert.deepEqual(readdirSync(temp), savedReports);
 
   const linkedOutput = join(reports, "linked-output.html");
   const linkedReport = join(reports, "linked.html");
@@ -963,11 +1015,117 @@ console.log(${JSON.stringify(JSON.stringify({ base, head, title }))});
   assert.equal(readFileSync(linkedOutput, "utf8"), html);
   assert.equal(readFileSync(linkedReport, "utf8"), "Do not replace");
 
-  const duplicate = spawnSync(process.execPath, args, options);
+  const duplicate = spawnSync(process.execPath, [...args, output], options);
   assert.equal(duplicate.status, 1);
   assert.match(duplicate.stderr, /output file already exists/);
   assert.equal(readFileSync(output, "utf8"), html);
-  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("pr-overview-")), []);
+  assert.deepEqual(readdirSync(temp), savedReports);
+});
+
+test("opens the saved preview on a desktop and reports launcher failures", { skip: !["darwin", "linux"].includes(process.platform) }, (t) => {
+  const { root, write, git } = repository(t);
+  write("file.js", "function run() {}\n");
+  git("add", "file.js");
+  const bin = join(root, "test launchers");
+  mkdirSync(bin);
+  const opener = process.platform === "darwin" ? "open" : "xdg-open";
+  writeFileSync(join(bin, opener), `#!/usr/bin/env node
+console.error(JSON.stringify(process.argv.slice(2)));
+process.exitCode = Number(process.env.TEST_PREVIEW_OPEN_EXIT);
+`, { mode: 0o700 });
+  const name = "desktop # report.html";
+  const options = {
+    cwd: root, encoding: "utf8", timeout: 10_000,
+    env: {
+      ...process.env, INIT_CWD: root, PATH: `${bin}${delimiter}${process.env.PATH}`, TEST_PREVIEW_OPEN_EXIT: "0",
+      TERM_PROGRAM: "", VSCODE_IPC_HOOK_CLI: "", SSH_CONNECTION: "", SSH_TTY: "", DISPLAY: ":test",
+    },
+  };
+  const launched = spawnSync(process.execPath, [runner, "--staged", name, "--open"], options);
+  assert.equal(launched.status, 0, launched.error?.message ?? launched.stderr);
+  const output = join(root, name);
+  assert.equal(launched.stdout.trim(), output);
+  assert.deepEqual(JSON.parse(launched.stderr), [output]);
+
+  const failed = spawnSync(extension, ["--staged", name, "--open"], {
+    ...options, env: { ...options.env, TEST_PREVIEW_OPEN_EXIT: "7" },
+  });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Could not open the saved report.*\n.*--serve/);
+  assert.match(readFileSync(output, "utf8"), /^<!doctype html>/);
+});
+
+async function startLocalPreviewServer(t, root, args, env) {
+  const child = spawn(process.execPath, [runner, "--local", ...args], {
+    cwd: root, env: { ...env, INIT_CWD: root }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const finished = once(child, "close");
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGINT");
+    await finished;
+  };
+  t.after(stop);
+
+  const stdout = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const stderr = createInterface({ input: child.stderr })[Symbol.asyncIterator]();
+  const diagnostics = [];
+  async function message(prefix) {
+    for (;;) {
+      const { value, done } = await stderr.next();
+      assert.ok(!done, diagnostics.join("\n") || `No message starting with ${prefix}`);
+      if (value.startsWith(prefix)) return value.slice(prefix.length);
+      diagnostics.push(value);
+    }
+  }
+  const [url, { value: output }] = await Promise.race([
+    Promise.all([message("Preview URL (Ctrl+C to stop): "), stdout.next()]),
+    finished.then(([status, signal]) => assert.fail(`Preview exited before serving the report (${status ?? signal})`)),
+  ]);
+  assert.ok(output, "Expected the path to the saved report");
+  return { url: new URL(url), output, message, stop };
+}
+
+test("serves only the saved temporary preview on loopback", { timeout: 15_000 }, async (t) => {
+  const { root, write } = repository(t);
+  write("file.js", "function run() {}\n");
+  const temp = join(root, ".git", "temp");
+  mkdirSync(temp);
+  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp };
+  const { url, output, stop } = await startLocalPreviewServer(t, root, ["--serve"], env);
+  assert.equal(url.hostname, "127.0.0.1");
+  assert.match(url.pathname, /^\/[a-f0-9]{32}\/report\.html$/);
+  assert.equal(dirname(dirname(output)), temp);
+  const html = readFileSync(output, "utf8");
+  assert.match(html, /><code>run<\/code><\/button>/);
+  const request = (target, method) => fetch(target, { method, signal: AbortSignal.timeout(3000) });
+
+  const response = await request(url, "GET");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(await response.text(), html);
+  const head = await request(url, "HEAD");
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  assert.equal((await request(new URL("/report.html", url), "GET")).status, 404);
+  assert.equal((await request(url, "POST")).status, 404);
+  await stop();
+  assert.equal(readFileSync(output, "utf8"), html);
+});
+
+test("opens the loopback preview through VS Code's client launcher", { timeout: 15_000, skip: process.platform === "win32" }, async (t) => {
+  const { root, write } = repository(t);
+  write("file.js", "function run() {}\n");
+  const browser = join(root, "browser.sh");
+  writeFileSync(browser, `#!/usr/bin/env node
+console.error("Client opened " + process.argv[2]);
+`, { mode: 0o700 });
+  const env = { ...process.env, TERM_PROGRAM: "vscode", VSCODE_IPC_HOOK_CLI: "test", BROWSER: browser };
+  const { url, output, message } = await startLocalPreviewServer(t, root, ["vscode.html", "--open"], env);
+  assert.equal(await message("Client opened "), url.href);
+  assert.equal(output, join(root, "vscode.html"));
+  assert.equal(await (await fetch(url, { signal: AbortSignal.timeout(3000) })).text(), readFileSync(output, "utf8"));
 });
 
 test("keeps an added directory's patch separate from the deleted file it replaced", async (t) => {
