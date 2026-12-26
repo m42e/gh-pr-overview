@@ -6,12 +6,13 @@ import { invocationDirectory, localScopeOptions, selectedLocalScope } from "./lo
 export async function runSummary() {
   const { values } = parseArgs({ options: { ...localScopeOptions, ...pluginOptions } });
   const scope = selectedLocalScope(values);
-  const { findChanges, findLocalChanges, renderOverview } = await loadOverview(invocationDirectory(), values.plugin);
+  const cwd = invocationDirectory("overview");
+  const { findChanges, findLocalChanges, renderOverview } = await loadOverview(cwd, values.plugin);
   const { BASE_SHA, HEAD_SHA, PR_NUMBER, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY } = process.env;
   const repositoryUrl = GITHUB_SERVER_URL && GITHUB_REPOSITORY && `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}`;
   const summary = scope
-    ? renderOverview(await findLocalChanges(scope, invocationDirectory()), { scope })
-    : renderOverview(await findChanges(BASE_SHA, HEAD_SHA), { repositoryUrl, prNumber: PR_NUMBER });
+    ? renderOverview(await findLocalChanges(scope, cwd), { scope })
+    : renderOverview(await findChanges(BASE_SHA, HEAD_SHA, cwd), { repositoryUrl, prNumber: PR_NUMBER });
   if (GITHUB_STEP_SUMMARY) {
     appendFileSync(GITHUB_STEP_SUMMARY, summary);
   } else {

@@ -2,10 +2,9 @@ import { isUtf8 } from "node:buffer";
 import { compareEntries, createEntryParser } from "../parsing/entry-parser.mjs";
 import { grammarForPath } from "../parsing/grammar-catalog.mjs";
 import { diffPreview, entryHunks, parseHunks } from "./diffs.mjs";
-import { git } from "./git.mjs";
+import { fullSha, git } from "./git.mjs";
 
 const fileKinds = { A: "Added", D: "Removed", M: "Modified", R: "Renamed", T: "Type changed" };
-const fullSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const maxSourceBytes = 2 * 1024 * 1024;
 
 function changedFiles(base, head, repo) {
@@ -54,9 +53,20 @@ function lineOwners(hunks, entries) {
 
 function fullFunctionPreview(definitions, side, hunks, highlights) {
   const changedLines = new Set();
+  const deletionAnchors = [];
   for (const hunk of hunks) {
     for (const change of hunk.changes) {
-      if (change?.[0] === side && highlights(change)) changedLines.add(change[1]);
+      if (!change || !highlights(change)) continue;
+      if (change[0] === side) changedLines.add(change[1]);
+      else if (side === "after" && change[0] === "before") deletionAnchors.push(change[2]);
+    }
+  }
+  const deletionOnly = side === "after" && changedLines.size === 0 && deletionAnchors.length > 0;
+  if (deletionOnly) {
+    for (const anchor of deletionAnchors) {
+      const def = definitions.find(({ firstLine, lastLine }) => anchor >= firstLine && anchor <= lastLine + 1)
+        ?? definitions.at(-1);
+      changedLines.add(Math.min(Math.max(anchor, def.firstLine), def.lastLine));
     }
   }
   const lines = [];
@@ -77,12 +87,16 @@ function fullFunctionPreview(definitions, side, hunks, highlights) {
       lines.push(offset === 0 ? leading + content : content);
     }
   }
-  return { text: lines.join("\n"), focus, kind: side === "before" ? "removed" : "added" };
+  return {
+    text: lines.join("\n"),
+    focus,
+    kind: side === "before" ? "removed" : deletionOnly ? "" : "added",
+  };
 }
 
 function changedEntries(before, after, hunks, plugin) {
-  const entries = compareEntries(before, after, plugin.id === "functions");
-  if (plugin.id === "configEntries") {
+  const entries = compareEntries(before, after, plugin.includeFullSource);
+  if (plugin.orderByPatch) {
     const order = new Map();
     let position = 0;
     for (const hunk of hunks) {
@@ -201,11 +215,11 @@ async function analyzeFile(file, parser, registry, repo, base, head) {
   return finish(note, diff);
 }
 
-export async function findCommittedChanges(base, head, cwd, registry) {
+export async function findCommittedChanges(base, head, cwd, registry, env) {
   if (!fullSha.test(base) || !fullSha.test(head)) {
     throw new Error("BASE_SHA and HEAD_SHA must be full Git commit hashes.");
   }
-  const repo = { cwd };
+  const repo = { cwd, env };
   const mergeBase = git(repo, "merge-base", base, head).toString("ascii").trim();
   return analyzeChanges(repo, mergeBase, head, registry);
 }

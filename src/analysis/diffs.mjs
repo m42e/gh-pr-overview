@@ -24,7 +24,7 @@ export function parseHunks(patch) {
     } else if (hunk) {
       let change = null;
       if (line.startsWith("-")) {
-        change = ["before", beforeLine];
+        change = ["before", beforeLine, afterLine];
         addLine(hunk.before, beforeLine++);
       } else if (line.startsWith("+")) {
         change = ["after", afterLine];

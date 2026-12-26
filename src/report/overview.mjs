@@ -77,7 +77,7 @@ function renderDiff({ text, truncated, focus = [], fullFunction }, title, id, sh
   const label = escapePatch(title);
   const sourceFocus = new Set(fullFunction?.focus);
   const sourceLines = fullFunction?.text.split("\n").map((line, index) => {
-    const marked = sourceFocus.has(index) ? ` ${fullFunction.kind} focus` : "";
+    const marked = sourceFocus.has(index) ? `${fullFunction.kind ? ` ${fullFunction.kind}` : ""} focus` : "";
     return `<span class="diff-line${marked}">${escapePatch(line)}</span>`;
   }).join("&#10;");
   const source = fullFunction
@@ -131,7 +131,10 @@ function renderFile(file, name, plugins, repositoryUrl, showDiff, html) {
   );
   if (html) entries.sort(removedFirst);
   const item = html ? `<li data-type="${escapeHtml(type.name)}">` : "<li>";
-  if (!entries.length) return `${item}${label} ${secondary(`&middot; ${escapeHtml(file.note)}`)}${diff.body}</li>\n`;
+  if (!entries.length) {
+    const note = file.note ? ` ${secondary(`&middot; ${escapeHtml(file.note)}`)}` : "";
+    return `${item}${label}${note}${diff.body}</li>\n`;
+  }
   const rows = entries.map(({ kind, name, scopeEnd, diff }) => {
     const preview = showDiff(diff, `${path} · ${name}`);
     const label = html && scopeEnd

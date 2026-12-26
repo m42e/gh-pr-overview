@@ -260,29 +260,35 @@ ${inserted}      - name: 'Build [app (debug)'
     /class="scope">jobs\.build\.steps&#91;&#34;Build &#91;app \(debug\)&#34;&#93;\.<\/span>run/);
 });
 
-test("orders configuration entries by patch position when entries are deleted and added", async (t) => {
+test("orders configuration and workflow entries by patch position when entries are deleted and added", async (t) => {
   const { root, write, commit } = repository(t);
-  write("workflow.yml", `jobs:
+  const before = `jobs:
   publish-preview:
     concurrency:
       group: extension-preview-publish
       cancel-in-progress: true
     steps: []
-`);
-  const base = commit();
-  write("workflow.yml", `jobs:
+`;
+  const after = `jobs:
   publish-preview:
     timeout-minutes: 90
     permissions:
       contents: write
       actions: read
     steps: []
-`);
+`;
+  write("workflow.yml", before);
+  write(".github/workflows/ci.yml", before);
+  const base = commit();
+  write("workflow.yml", after);
+  write(".github/workflows/ci.yml", after);
   const head = commit();
 
-  const [file] = await findChanges(base, head, root);
-  const names = file.configEntries.map(({ name }) => name);
-  assert.ok(names.indexOf("jobs.publish-preview.concurrency") < names.indexOf("jobs.publish-preview.timeout-minutes"));
+  const files = new Map((await findChanges(base, head, root)).map((file) => [file.after.path, file]));
+  const configNames = files.get("workflow.yml").configEntries.map(({ name }) => name);
+  assert.ok(configNames.indexOf("jobs.publish-preview.concurrency") < configNames.indexOf("jobs.publish-preview.timeout-minutes"));
+  const workflowNames = files.get(".github/workflows/ci.yml").workflowEntries.map(({ name }) => name);
+  assert.ok(workflowNames.indexOf("jobs.publish-preview.concurrency") < workflowNames.indexOf("jobs.publish-preview.timeout-minutes"));
 });
 
 test("selects a plugin by path, grammar, and Git action and presents its entries in both reports", async (t) => {
@@ -657,22 +663,21 @@ class Other {
   assert.match(files.get("unknown.txt").note, /No structure parser/);
 });
 
-test("uses supplemental grammar packages for new extensions and filenames", async (t) => {
+test("retains file-level diffs for file types without bundled grammars", async (t) => {
   const { root, write, commit } = repository(t);
   write("src/styles.SCSS", "$color: blue;\nbody { color: $color; }\n");
   const base = commit();
   write("src/styles.SCSS", "$color: red;\nbody { color: $color; }\n");
   write("tools/BUILD.bazel", 'load("//tools:rule.bzl", "rule")\n');
-  write("infra/main.bicep", "param name string = (\n");
+  write("infra/main.bicep", "param name string = 'app'\n");
   const head = commit();
 
   const files = new Map((await findChanges(base, head, root)).map((file) => [file.after.path, file]));
-  for (const path of ["src/styles.SCSS", "tools/BUILD.bazel"]) {
-    assert.match(files.get(path).note, /Parsed successfully/);
+  for (const path of ["src/styles.SCSS", "tools/BUILD.bazel", "infra/main.bicep"]) {
+    assert.equal(files.get(path).note, "No structure parser for this file type.");
     assert.equal(files.get(path).functions.length, 0);
     assert.ok(files.get(path).diff.text);
   }
-  assert.equal(files.get("infra/main.bicep").note, "Syntax errors in the after revision.");
 });
 
 test("keeps moves, syntax errors, and changes outside functions visible at file level", async (t) => {
@@ -860,6 +865,7 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   const reports = join(root, "reports");
   write("reports/.gitignore", "*\n");
   const env = { ...process.env, npm_lifecycle_event: "preview", INIT_CWD: join(root, "src") };
+  write("src/.gitignore", "*.html\n");
   const runner = fileURLToPath(new URL("../preview.mjs", import.meta.url));
   const report = (...args) => {
     const output = execFileSync(process.execPath, [runner, ...args], { cwd: reports, encoding: "utf8", env }).trim();
@@ -867,7 +873,7 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   };
 
   const [output, staged] = report("--staged");
-  assert.equal(output, join(reports, `${root.split("/").at(-1).toLowerCase()}-staged-changes.html`));
+  assert.equal(output, join(root, "src", `${root.split("/").at(-1).toLowerCase()}-staged-changes.html`));
   assert.match(staged, /<title>[^<]+ \(base\) — Staged changes \| Local change overview<\/title>/);
   assert.match(staged, /class="diff-line added">\+function run\(\) \{ return 2;/);
   assert.doesNotMatch(staged, /return 3;|\/blob\//);
@@ -879,7 +885,8 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   }).trim(), standaloneOutput);
   assert.equal(readFileSync(standaloneOutput, "utf8"), staged);
 
-  const [, all] = report("--local", "all.html");
+  const [allOutput, all] = report("--local", "all.html");
+  assert.equal(allOutput, join(root, "src", "all.html"));
   assert.match(all, /<h1>[^<]+ \(base\) — Uncommitted changes<\/h1>/);
   assert.match(all, /class="diff-line removed">-function run\(\) \{ return 1;[\s\S]*class="diff-line added">\+function run\(\) \{ return 3;/);
   assert.doesNotMatch(all, /return 2;/);
@@ -887,6 +894,57 @@ test("writes standalone HTML for local changes from the calling directory", (t) 
   const conflict = spawnSync(process.execPath, [runner, "--staged", "--unstaged"], { cwd: reports, encoding: "utf8", env });
   assert.equal(conflict.status, 1);
   assert.match(conflict.stderr, /Use only one of --local, --staged, and --unstaged/);
+});
+
+test("focuses pure deletions in full function previews and preserves export declarations on bound functions", async (t) => {
+  const { root, write, commit } = repository(t);
+  write("src/fn.js", `export const handler = () => {
+  const obsolete = 1;
+  return 2;
+};
+`);
+  const base = commit();
+  write("src/fn.js", `export const handler = () => {
+  return 2;
+};
+`);
+  const head = commit();
+
+  const [file] = await findChanges(base, head, root);
+  const [fn] = file.functions;
+  assert.equal(fn.name, "handler");
+  assert.equal(fn.diff.fullFunction.text, "export const handler = () => {\n  return 2;\n};");
+  assert.equal(fn.diff.fullFunction.kind, "");
+  assert.deepEqual(fn.diff.fullFunction.focus, [1]);
+
+  const html = renderHtmlOverview([file]);
+  assert.match(html, /class="diff-line focus">  return 2;<\/span>/);
+  assert.doesNotMatch(html, /class="diff-line added focus">  return 2;<\/span>/);
+
+  // Also verify summary CLI honors INIT_CWD when comparing committed SHAs.
+  const otherDir = mkdtempSync(join(realpathSync(tmpdir()), "pr-overview-caller-"));
+  t.after(() => rmSync(otherDir, { recursive: true, force: true }));
+  const summaryRunner = fileURLToPath(new URL("../change-overview.mjs", import.meta.url));
+  const summary = execFileSync(process.execPath, [summaryRunner], {
+    cwd: otherDir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      npm_lifecycle_event: "overview",
+      INIT_CWD: root,
+      BASE_SHA: base,
+      HEAD_SHA: head,
+      GITHUB_STEP_SUMMARY: "",
+    },
+  });
+  assert.match(summary, /<code>handler<\/code>/);
+
+  // Defensive rendering without file.note and with special characters in page title.
+  const noNoteSummary = renderOverview([{ kind: "Modified", after: { path: "bare.txt" }, functions: [] }]);
+  assert.match(noNoteSummary, /<strong><code>bare\.txt<\/code><\/strong><\/li>/);
+  const { renderPreviewPage } = await import("../src/report/preview.mjs");
+  const pageHtml = renderPreviewPage({ title: "T", page: "Overview <script>", report: "<p>ok</p>" });
+  assert.match(pageHtml, /<title>T \| Overview &#60;script&#62;<\/title>/);
 });
 
 test("writes standalone HTML for a PR URL using the reported commits", (t) => {

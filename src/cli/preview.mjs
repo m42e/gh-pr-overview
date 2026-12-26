@@ -47,7 +47,7 @@ async function main(cwd, overwrite) {
   const [input, outputPath, ...extra] = scope ? [undefined, ...positionals] : positionals;
   if ((!scope && !input) || extra.length) throw new Error(usage);
   const target = scope ? localTarget(scope, cwd) : pullRequestTarget(input);
-  const output = resolve(outputPath ?? target.defaultName);
+  const output = resolve(cwd, outputPath ?? target.defaultName);
   if (!overwrite && existsSync(output)) throw new Error(`The output file already exists: ${output}. Choose a different output path.`);
 
   const overview = await loadOverview(cwd, values.plugin);

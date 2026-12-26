@@ -26,7 +26,7 @@ the matching Tree-sitter grammar.
 - **Markdown sections:** `.md` and `.markdown` headings are tracked by outline
   path. Content before the first heading stays at file level.
 - **File-level diffs:** Files without supported entry extraction still show a
-  file diff, including Bicep, Jinja, Luau, SCSS, Starlark, and SystemVerilog.
+  file diff.
 
 This is a source comparison, not a semantic one. For example, renaming a
 function or heading is shown as removing one name and adding another.

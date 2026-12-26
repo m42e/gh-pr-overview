@@ -32,6 +32,7 @@ const functions = {
   id: "functions",
   label: "Named functions",
   showEmptyCount: true,
+  includeFullSource: true,
   matches: ({ grammar }) => grammar !== undefined,
   collect({ source, grammar, parse }) {
     return parse(source, grammar, (root, tagQuery) =>
@@ -66,6 +67,7 @@ const config = {
     });
   },
   scopeEnd: (name) => scopeEnd(name, [".", "["]),
+  orderByPatch: true,
   highlightDescendants: true,
   emptyNote: "No configuration entry changes detected.",
 };

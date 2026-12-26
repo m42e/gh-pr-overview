@@ -29,7 +29,15 @@ function binding(node) {
   if (parent.childForFieldName(valueField)?.id !== node.id) return null;
   const name = parent.childForFieldName(nameField);
   if (!name || (parent.type === "variable_declarator" && name.type !== "identifier")) return null;
-  return { name: name.text, node: parent };
+  let boundNode = parent;
+  if (parent.type === "variable_declarator") {
+    const declaration = parent.parent;
+    if ((declaration?.type === "lexical_declaration" || declaration?.type === "variable_declaration") &&
+        declaration.namedChildren.filter((child) => child.type === "variable_declarator").length === 1) {
+      boundNode = declaration.parent?.type === "export_statement" ? declaration.parent : declaration;
+    }
+  }
+  return { name: name.text, node: boundNode };
 }
 
 function cppInnerDeclarator(node) {
@@ -221,7 +229,7 @@ function collectFunctions(root, source, grammar, tags) {
       return {
         name, line, firstLine, lastLine, text: fragments.join(""),
         get fullSource() {
-          return { prefix, text: source.slice(definitionStart, end), firstLine, line };
+          return { prefix, text: source.slice(definitionStart, end), firstLine, line, lastLine };
         },
       };
     }));
