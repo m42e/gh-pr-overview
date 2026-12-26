@@ -32,9 +32,9 @@ with a pull request number from this repository.
 gh pr-overview https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER
 ```
 
-The command prints the path to `m42e-gh-pr-overview-pr-PR_NUMBER.html`. Open
-that file in a browser. Without the extension, run the following from the
-project directory.
+The command saves `m42e-gh-pr-overview-pr-PR_NUMBER.html` in a private temporary
+directory and prints its absolute path. Open that file in a browser. Without
+the extension, run the following from the project directory.
 
 ```sh
 npm run preview -- https://github.com/m42e/gh-pr-overview/pull/PR_NUMBER
@@ -60,8 +60,7 @@ No local checkout of the PR is needed.
 To choose a different output file, pass its path after the URL. Both
 `gh pr-overview` and `gh-pr-overview` replace an existing output file once the
 new report is ready. A symlink at the output path is replaced in place.
-`npm run preview` requires a new output path. The HTML embeds source excerpts,
-so treat it like the original PR when sharing it.
+`npm run preview` refuses to overwrite an existing file.
 
 ### Standalone command
 
@@ -88,6 +87,7 @@ Run one of these from anywhere inside a Git working tree to review changes
 that aren't committed yet:
 
 ```sh
+gh pr-overview             # same as --local
 gh pr-overview --local     # staged, unstaged, and untracked changes vs. HEAD
 gh pr-overview --staged    # staged changes vs. HEAD, like git diff --staged
 gh pr-overview --unstaged  # unstaged and untracked changes vs. the index
@@ -97,13 +97,52 @@ Like `git status`, untracked files count as added unless Git ignores them.
 `--staged` and `--unstaged` need an index without merge conflicts; `--local`
 still works during a conflicted merge. Before the first commit, `HEAD` is
 treated as empty. The report has no source links, and the default output is
-named after the repository and scope, such as `gh-pr-overview-staged-changes.html`. Pass
-a different path after the option.
+saved in a private temporary directory with a name based on the repository and
+scope, such as `gh-pr-overview-staged-changes.html`. To choose a different
+path, pass it after one of the options, such as `gh pr-overview --local out.html`.
 
 The comparison doesn't touch the repository. It uses a copy of the index and
 writes snapshot objects to a temporary object store that is deleted afterward.
 With `npm run preview -- --staged`, the working tree is the directory you ran
 `npm` from, not the project directory.
+
+### HTML preview of commits
+
+Any argument that isn't a URL is resolved as a Git revision in the current
+working tree:
+
+```sh
+gh pr-overview HEAD               # the last commit vs. its first parent
+gh pr-overview my-branch          # a branch, tag, or (short) commit SHA
+gh pr-overview main..my-branch    # a range, compared from the merge base like a PR
+```
+
+A root commit has no parent to compare with. The report has no source links,
+and the default output name includes the short commit IDs, such as
+`gh-pr-overview-1c0a069.html`.
+
+### Open an HTML preview locally or over SSH
+
+Each preview without an explicit output path gets its own private temporary
+directory. The report stays there after the command exits. Remove it when
+you're done. The HTML embeds source excerpts, so treat it like the original
+code when sharing it.
+
+```sh
+gh pr-overview --local --open
+gh pr-overview --local --serve
+```
+
+`--open` uses the default HTML handler in a desktop terminal. In VS Code, SSH,
+or headless Linux, it serves the report on loopback and prints a URL to stderr.
+If VS Code provides its remote browser launcher, the command uses it to open
+the URL on the client. `--serve` always prints the URL without launching a
+browser. Both flags also work with PR URLs and `npm run preview --`.
+
+In VS Code, Ctrl/Cmd+click the URL or forward the port from the **Ports** view.
+With SSH, forward the printed port to `127.0.0.1` on the remote host. If your
+local port is different, change only the port in the URL; keep the full path.
+Keep the URL private and press Ctrl+C to stop serving the report.
 
 ### Markdown summary from local commits or changes
 

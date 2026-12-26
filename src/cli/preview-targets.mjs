@@ -69,15 +69,67 @@ export function pullRequestTarget(input) {
   };
 }
 
-export function localTarget(scope, cwd) {
-  const git = (...args) => execFileSync("git", ["--no-pager", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+export const isUrl = (input) => /^[a-z][a-z\d+.-]*:\/\//i.test(input);
+
+const gitIn = (cwd) => (...args) =>
+  execFileSync("git", ["--no-pager", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+function repositoryRoot(git, cwd, what) {
   let root;
   try {
     root = git("rev-parse", "--show-toplevel");
   } catch {
-    throw new Error(`Local changes need a Git working tree: ${cwd}`);
+    throw new Error(`${what} need a Git working tree: ${cwd}`);
   }
-  if (!root) throw new Error(`Local changes need a Git working tree: ${cwd}`);
+  if (!root) throw new Error(`${what} need a Git working tree: ${cwd}`);
+  const name = basename(root);
+  const slug = name.toLowerCase().replace(/[^\w.-]+/g, "-").replace(/^[.-]+/, "") || "repository";
+  return { name, slug };
+}
+
+function resolveCommit(git, revision) {
+  try {
+    return git("rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`);
+  } catch {
+    return undefined;
+  }
+}
+
+// Accepts a single commit (compared with its first parent) or a `base..head` / `base...head` range.
+export function revisionTarget(input, cwd) {
+  const git = gitIn(cwd);
+  const { name, slug } = repositoryRoot(git, cwd, "Git revisions");
+  const range = resolveCommit(git, input) ? null : /^(.*?)\.{2,3}(.*)$/.exec(input);
+  let base;
+  let head;
+  if (range) {
+    const [, from, to] = range;
+    base = resolveCommit(git, from || "HEAD");
+    head = resolveCommit(git, to || "HEAD");
+    if (!base || !head) throw new Error(`Not a pull request URL or Git revision range: ${input}`);
+  } else {
+    head = resolveCommit(git, input);
+    if (!head) throw new Error(`Not a pull request URL or Git revision: ${input}`);
+    base = resolveCommit(git, `${head}^1`);
+    if (!base) throw new Error(`${input} is a root commit and has no parent to compare with.`);
+  }
+  const short = (oid) => git("rev-parse", "--short", oid);
+  const label = range
+    ? `${input} (${short(base)}..${short(head)})`
+    : `${input} (${short(head)}) ${git("log", "-1", "--format=%s", head)}`;
+  return {
+    page: "Commit change overview",
+    defaultName: `${slug}-${range ? `${short(base)}-${short(head)}` : short(head)}.html`,
+    async render({ findChanges, renderHtmlOverview }) {
+      const files = await findChanges(base, head, cwd);
+      return { title: `${name} — ${label}`, report: renderHtmlOverview(files) };
+    },
+  };
+}
+
+export function localTarget(scope, cwd) {
+  const git = gitIn(cwd);
+  const { name, slug } = repositoryRoot(git, cwd, "Local changes");
   let ref = "";
   for (const args of [["symbolic-ref", "--quiet", "--short", "HEAD"], ["rev-parse", "--short", "HEAD"]]) {
     try {
@@ -87,8 +139,6 @@ export function localTarget(scope, cwd) {
       // Detached or unborn HEAD; try the next description.
     }
   }
-  const name = basename(root);
-  const slug = name.toLowerCase().replace(/[^\w.-]+/g, "-").replace(/^[.-]+/, "") || "repository";
   return {
     page: "Local change overview",
     defaultName: `${slug}-${scope === "all" ? "local" : scope}-changes.html`,
